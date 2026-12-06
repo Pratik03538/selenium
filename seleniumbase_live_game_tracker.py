@@ -5831,6 +5831,12 @@ def main() -> int:
                                     rank = selection_meta.get("rank") if isinstance(selection_meta, dict) else None
                                     rank_text = f"#{int(rank) + 1}" if rank is not None else "FREE"
                                     reason = str(selection_meta.get("reason", "strategy selection")) if isinstance(selection_meta, dict) else "strategy selection"
+                                    if isinstance(selection_meta, dict) and isinstance(selection_meta.get("preference_model"), dict):
+                                        preference_state = selection_meta["preference_model"]
+                                        reason += (
+                                            f" | ML_SCORE={float(selection_meta.get('preference_score', 0.0)):+.3f}"
+                                            f" ML_SAMPLES={int(preference_state.get('samples', 0))}"
+                                        )
                                     pending_ply = engine_board.ply() + 1
                                     selected_side = "white" if engine_board.turn == chess.WHITE else "black"
                                     selected_eval_white_cp = None
@@ -6012,6 +6018,10 @@ def main() -> int:
                                                         or event.get("opponentRating")
                                                         or current_opponent_rating
                                                     ),
+                                                    selection_feedback=(
+                                                        selection_meta.get("preference_feedback")
+                                                        if isinstance(selection_meta, dict) else None
+                                                    ),
                                                 )
                                                 print(
                                                     "[BOT ACCURACY] "
@@ -6021,6 +6031,7 @@ def main() -> int:
                                                     f"target={bot_profile['accuracy_target']}% "
                                                     f"band={bot_profile['accuracy_band'][0]}-{bot_profile['accuracy_band'][1]}% "
                                                     f"variation={bot_profile['variation_scale']:.2f} "
+                                                    f"ml_pref_samples={bot_profile.get('preference_model', {}).get('samples', 0)} "
                                                     f"state={bot_profile['state']}.",
                                                     flush=True,
                                                 )
