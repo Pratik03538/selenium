@@ -5759,10 +5759,23 @@ def main() -> int:
                                                         )
                                                         if move_quality is not None:
                                                             opponent_match_history.append(float(move_quality))
-                                                            opponent_pressure = move_quality >= 85.0
+                                                            rolling_opponent_quality, rolling_opponent_samples = (
+                                                                strategy_module.opponent_recent_accuracy(
+                                                                    opponent_match_history
+                                                                )
+                                                            )
+                                                            # Require a short rolling pattern, not one exceptional move,
+                                                            # before treating the opponent as consistently precise.
+                                                            opponent_pressure = bool(
+                                                                rolling_opponent_samples >= 3
+                                                                and rolling_opponent_quality is not None
+                                                                and rolling_opponent_quality >= 85.0
+                                                            )
                                                             print(
-                                                                f"[OPPONENT QUALITY] comparable-search CPL={estimated_cpl:.0f}cp "
-                                                                f"| score={move_quality:.1f}/100.",
+                                                                f"[OPPONENT QUALITY] move={move_quality:.1f}/100 "
+                                                                f"| rolling={rolling_opponent_quality:.1f if rolling_opponent_quality is not None else 'warmup'} "
+                                                                f"| samples={rolling_opponent_samples} "
+                                                                f"| pressure={'yes' if opponent_pressure else 'no'}.",
                                                                 flush=True,
                                                             )
                                             except (chess.engine.EngineError, ValueError, TypeError, AttributeError, RuntimeError):
@@ -5992,6 +6005,7 @@ def main() -> int:
                                                     opponent_rating=(
                                                         event.get("opponent_rating")
                                                         or event.get("opponentRating")
+                                                        or current_opponent_rating
                                                     ),
                                                 )
                                                 print(
@@ -5999,8 +6013,10 @@ def main() -> int:
                                                     f"rolling={bot_profile['accuracy']}% "
                                                     f"avg_cpl={bot_profile['average_cpl']} "
                                                     f"samples={bot_profile['move_samples']} "
-                                                    f"rating_band={bot_profile['rating_band']} "
-                                                    f"variation={bot_profile['variation_scale']:.2f}.",
+                                                    f"target={bot_profile['accuracy_target']}% "
+                                                    f"band={bot_profile['accuracy_band'][0]}-{bot_profile['accuracy_band'][1]}% "
+                                                    f"variation={bot_profile['variation_scale']:.2f} "
+                                                    f"state={bot_profile['state']}.",
                                                     flush=True,
                                                 )
                                             previous_eval_white_cp = analysis_state.get("eval_cp")
