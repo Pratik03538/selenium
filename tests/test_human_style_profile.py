@@ -1,0 +1,71 @@
+from __future__ import annotations
+import tempfile
+import unittest
+from pathlib import Path
+from human_style_profile import AdaptiveHumanStyleController, internal_accuracy_from_cpl
+
+
+class AdaptiveHumanStyleControllerTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.path = Path(self.temp.name) / "profile.json"
+        self.controller = AdaptiveHumanStyleController(self.path)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_cpl_indicator(self):
+        self.assertEqual(internal_accuracy_from_cpl(40), 90.0)
+        self.assertEqual(internal_accuracy_from_cpl(120), 70.0)
+        self.assertIsNone(internal_accuracy_from_cpl(None))
+
+    def test_accuracy_above_ceiling_widens_safe_variation(self):
+        for _ in range(5):
+            profile = self.controller.record_move(0, 1800)
+        self.assertEqual(profile["accuracy"], 100.0)
+        self.assertGreater(profile["variation_scale"], 1.0)
+
+    def test_accuracy_below_floor_narrows_variation(self):
+        for _ in range(5):
+            profile = self.controller.record_move(200, 1800)
+        self.assertEqual(profile["accuracy"], 50.0)
+        self.assertLess(profile["variation_scale"], 1.0)
+
+    def test_results_are_bot_relative_and_rating_scoped(self):
+        for index in range(5):
+            profile = self.controller.record_game_result("1-0", "white", f"g{index}", 1800)
+        self.assertEqual(profile["wins"], 5)
+        self.assertEqual(profile["match_score"], 1.0)
+        self.assertGreater(profile["variation_scale"], 1.0)
+        self.assertEqual(self.controller.profile(2200)["match_samples"], 0)
+
+    def test_black_side_loss_and_draw(self):
+        self.controller.record_game_result("1-0", "black", "loss", 1600)
+        profile = self.controller.record_game_result("1/2-1/2", "black", "draw", 1600)
+        self.assertEqual(profile["losses"], 1)
+        self.assertEqual(profile["draws"], 1)
+        self.assertEqual(profile["match_score"], 0.25)
+
+    def test_game_result_is_idempotent(self):
+        self.controller.record_game_result("1-0", "white", "same", 1800)
+        profile = self.controller.record_game_result("1-0", "white", "same", 1800)
+        self.assertEqual(profile["match_samples"], 1)
+
+    def test_statistics_persist(self):
+        for _ in range(5):
+            self.controller.record_move(40, 2000)
+        restored = AdaptiveHumanStyleController(self.path)
+        profile = restored.profile(2000)
+        self.assertEqual(profile["accuracy"], 90.0)
+        self.assertEqual(profile["move_samples"], 5)
+
+    def test_rating_bands_separate_samples(self):
+        for _ in range(5):
+            self.controller.record_move(0, 1800)
+        self.controller.record_move(200, 2200)
+        self.assertEqual(self.controller.profile(1800)["accuracy"], 100.0)
+        self.assertEqual(self.controller.profile(2200)["move_samples"], 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

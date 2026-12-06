@@ -1,0 +1,24 @@
+name: Human-style adaptive strength tests
+
+on:
+  push:
+    branches:
+      - feature/human-style-adaptive-strength
+  pull_request:
+    branches:
+      - main
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install python-chess selenium
+      - name: Compile changed Python modules
+        run: python -m py_compile seleniumbase_live_game_tracker.py chesskida_strategy.py human_style_profile.py gm_book.py
+      - name: Run regression and adaptive-profile tests
+        run: python -m unittest discover -s tests -v

@@ -12,6 +12,24 @@ import time
 import chess
 import chess.engine
 
+from human_style_profile import AdaptiveHumanStyleController
+
+_HUMAN_STYLE_CONTROLLER = AdaptiveHumanStyleController()
+
+
+def record_bot_move_quality(centipawn_loss, opponent_rating=None):
+    return _HUMAN_STYLE_CONTROLLER.record_move(centipawn_loss, opponent_rating)
+
+
+def record_bot_game_result(result, bot_color, game_key, opponent_rating=None):
+    return _HUMAN_STYLE_CONTROLLER.record_game_result(
+        result, bot_color, game_key, opponent_rating
+    )
+
+
+def get_human_style_profile(opponent_rating=None):
+    return _HUMAN_STYLE_CONTROLLER.profile(opponent_rating)
+
 # Constants used by the extracted strategy/timing functions.
 ANALYSIS_TIME = 0.010
 ANALYSIS_DEPTH = 8
@@ -125,9 +143,11 @@ _thinking_clock_reserve_fraction = None
 _quick_only_clock_threshold = None
 
 
-def _near_equal_selection_pool(candidates, best_cp, rank_cap):
-    """Build a bounded fallback pool: wider before a clear +4.0 advantage."""
-    drop_cap = NON_ADVANTAGE_SELECTION_MAX_DROP_CP if best_cp < HUMAN_ADVANTAGE_START_CP else 20
+def _near_equal_selection_pool(candidates, best_cp, rank_cap, variation_scale=1.0):
+    """Build a bounded fallback pool with controller-limited candidate diversity."""
+    scale = max(0.65, min(1.35, float(variation_scale)))
+    base_drop_cap = NON_ADVANTAGE_SELECTION_MAX_DROP_CP if best_cp < HUMAN_ADVANTAGE_START_CP else 20
+    drop_cap = int(round(base_drop_cap * scale))
     floor_cp = best_cp - drop_cap
     pool = [candidate for candidate in candidates if candidate["cp"] >= floor_cp and candidate["rank"] <= rank_cap]
     return pool, floor_cp, drop_cap
@@ -1266,22 +1286,18 @@ def build_analysis(
             after_score_white
         )
 
+        best_mover_eval_cp = score_to_cp(best_score_obj.pov(mover_color))
+        after_mover_eval_cp = score_to_cp(after_score_obj.pov(mover_color))
+        centipawn_loss = min(400, max(0, best_mover_eval_cp - after_mover_eval_cp))
+
         quality = classify_move_quality(
             before_board,
             after_board,
             move,
             mover_color,
             best_move,
-            score_to_cp(
-                best_score_obj.pov(
-                    mover_color
-                )
-            ),
-            score_to_cp(
-                after_score_obj.pov(
-                    mover_color
-                )
-            )
+            best_mover_eval_cp,
+            after_mover_eval_cp
         )
 
         next_reply_best_move = after_info.get("pv", [None])[0]
@@ -1320,6 +1336,8 @@ def build_analysis(
                 after_eval_cp
             ),
             "quality": quality,
+            "centipawn_loss": centipawn_loss,
+            "internal_accuracy": max(0.0, min(100.0, 100.0 - (0.25 * centipawn_loss))),
             "last_move": (
                 after_board.peek().uci()
                 if after_board.move_stack
@@ -2488,7 +2506,8 @@ def choose_stockfish_move(
     opponent_pressure=False,
     engine=None,
     bot_color=None,
-    low_clock_mode=False
+    low_clock_mode=False,
+    opponent_rating=None
 ):
     # Reset the historical fuzzy state at a fresh match/new game.
     # This is retained from the fast-main-match-controls branch so a previous
@@ -2613,6 +2632,9 @@ def choose_stockfish_move(
             },
         )
 
+    human_profile = get_human_style_profile(opponent_rating)
+    variation_scale = float(human_profile.get("variation_scale", 1.0))
+
     best = candidates[0]
     best_cp = best["cp"]
     # Emergency clock mode is the only intentional selection exception to the
@@ -2698,6 +2720,8 @@ def choose_stockfish_move(
     adaptive_max_drop = float(
         profile["max_eval_drop"]
     )
+    # Feedback changes spread only among already-safe engine candidates.
+    adaptive_max_drop = min(0.22, max(0.015, adaptive_max_drop * variation_scale))
 
     reference_cp = None
 
@@ -3244,9 +3268,10 @@ def choose_stockfish_move(
         )
 
         if not advantage_mode:
+            human_extra_drop_cp = int(round(HUMAN_SELECTION_EXTRA_DROP_CP * variation_scale))
             selection_floor_cp = max(
                 5,
-                floor_cp - HUMAN_SELECTION_EXTRA_DROP_CP
+                floor_cp - human_extra_drop_cp
             )
 
         # Once ahead, keep human-like variation inside a tight evaluation
@@ -3310,6 +3335,7 @@ def choose_stockfish_move(
             if winning_guard
             else HUMAN_SELECTION_NON_BEST_CHANCE
         )
+        non_best_chance = max(0.30, min(0.98, non_best_chance * variation_scale))
 
         if (
             len(non_best) >= 2
@@ -3319,6 +3345,10 @@ def choose_stockfish_move(
         else:
             pool = safe
 
+        top12_preference_chance = min(
+            0.35,
+            max(0.01, 1.0 - ((1.0 - HUMAN_SELECTION_TOP12_MAX_CHANCE) * variation_scale)),
+        )
         roll = random.random()
 
         if roll < 0.45:
@@ -3490,7 +3520,7 @@ def choose_stockfish_move(
                     - min(
                         0.28,
                         max_drop
-                        + HUMAN_SELECTION_DIVERSITY_EXTRA_DROP
+                        + (HUMAN_SELECTION_DIVERSITY_EXTRA_DROP * variation_scale)
                     )
                 )
             )
@@ -3527,7 +3557,7 @@ def choose_stockfish_move(
                 lower_rank_pool
                 if (
                     lower_rank_pool
-                    and random.random() > HUMAN_SELECTION_TOP12_MAX_CHANCE
+                    and random.random() > top12_preference_chance
                 )
                 else pool
             )
@@ -3634,7 +3664,10 @@ def choose_stockfish_move(
                     f"TARGET="
                     f"{profile['target_accuracy']:.1f}% "
                     f"RANKCAP=#"
-                    f"{adaptive_max_rank + 1}"
+                    f"{adaptive_max_rank + 1} "
+                    f"BOT_ACC={human_profile['accuracy'] if human_profile['accuracy'] is not None else 'warmup'} "
+                    f"MATCH={human_profile['match_score'] if human_profile['match_score'] is not None else 'warmup'} "
+                    f"VAR={variation_scale:.2f}"
                 )
             }
         )
@@ -3643,7 +3676,7 @@ def choose_stockfish_move(
     # Reuse the existing bounded recovery pool so normal/equal positions may
     # consider up to 70cp lower lines, while still respecting the adaptive rank cap.
     safe, near_equal_floor, near_equal_drop_cap = _near_equal_selection_pool(
-        candidates, best_cp, adaptive_max_rank
+        candidates, best_cp, adaptive_max_rank, variation_scale=variation_scale
     )
 
     if not safe:
@@ -3678,11 +3711,15 @@ def choose_stockfish_move(
 
     # Prefer rank #3 and below almost every time when the bounded safe pool
     # contains such alternatives. Keep a small fallback chance for the top two.
+    non_advantage_top12_chance = min(
+        0.45,
+        max(0.01, 1.0 - ((1.0 - NON_ADVANTAGE_TOP12_MAX_CHANCE) * variation_scale)),
+    )
     selection_safe = (
         lower_rank_safe
         if (
             lower_rank_safe
-            and random.random() > NON_ADVANTAGE_TOP12_MAX_CHANCE
+            and random.random() > non_advantage_top12_chance
         )
         else safe
     )

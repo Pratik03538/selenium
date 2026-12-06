@@ -4532,6 +4532,7 @@ def main() -> int:
     pending_opponent_color = None
     opponent_match_history: list[float] = []
     opponent_pressure = False
+    recorded_game_result_keys: set[str] = set()
     # If the site exposes the clock from game start, estimate the base time
     # from its first valid reading. Optional TXT keys can make this explicit:
     # time_control_seconds=60 and clock_increment_seconds=0.
@@ -5087,6 +5088,31 @@ def main() -> int:
                             strategy_board = None
                             strategy_board_fen = ""
 
+                    game_result = event.get("result")
+                    opponent_rating = event.get("opponent_rating") or event.get("opponentRating")
+                    if (
+                        strategy_module is not None
+                        and active_bot_color in {"white", "black"}
+                        and game_result is not None
+                    ):
+                        result_key = f"{game_number}:{str(game_result).strip()}"
+                        if result_key not in recorded_game_result_keys:
+                            match_profile = strategy_module.record_bot_game_result(
+                                game_result, active_bot_color, result_key,
+                                opponent_rating=opponent_rating,
+                            )
+                            if match_profile is not None:
+                                recorded_game_result_keys.add(result_key)
+                                print(
+                                    "[HUMAN STYLE MATCH] "
+                                    f"result={game_result} "
+                                    f"score={match_profile['match_score']} "
+                                    f"games={match_profile['match_samples']} "
+                                    f"rating_band={match_profile['rating_band']} "
+                                    f"variation={match_profile['variation_scale']:.2f}.",
+                                    flush=True,
+                                )
+
                     if settings_window is not None and chess is not None and fen:
                         try:
                             dashboard_board = chess.Board(fen)
@@ -5526,6 +5552,10 @@ def main() -> int:
                                             f"fen_side_to_move={side_to_move}.",
                                             flush=True,
                                         )
+                                        opponent_rating = (
+                                            event.get("opponent_rating")
+                                            or event.get("opponentRating")
+                                        )
                                         chosen_move, selected_info, selection_meta = strategy_module.choose_stockfish_move(
                                             engine_board,
                                             engine_result,
@@ -5536,6 +5566,7 @@ def main() -> int:
                                             engine=engine,
                                             bot_color=(active_bot_color == "white"),
                                             low_clock_mode=low_clock_mode,
+                                            opponent_rating=opponent_rating,
                                         )
                                         opponent_pressure = False
 
@@ -5710,6 +5741,23 @@ def main() -> int:
                                                 analysis_state = None
 
                                         if analysis_state:
+                                            if selection_source != "GM_BOOK":
+                                                bot_profile = strategy_module.record_bot_move_quality(
+                                                    analysis_state.get("centipawn_loss"),
+                                                    opponent_rating=(
+                                                        event.get("opponent_rating")
+                                                        or event.get("opponentRating")
+                                                    ),
+                                                )
+                                                print(
+                                                    "[BOT ACCURACY] "
+                                                    f"rolling={bot_profile['accuracy']}% "
+                                                    f"avg_cpl={bot_profile['average_cpl']} "
+                                                    f"samples={bot_profile['move_samples']} "
+                                                    f"rating_band={bot_profile['rating_band']} "
+                                                    f"variation={bot_profile['variation_scale']:.2f}.",
+                                                    flush=True,
+                                                )
                                             previous_eval_white_cp = analysis_state.get("eval_cp")
                                             if settings_window is not None:
                                                 settings_window.update_evaluation(
