@@ -127,6 +127,11 @@ def normalize_game_result(
     if black_lost:
         return "1-0"
 
+    if normalized in {"win", "won", "victory"}:
+        return "win"
+    if normalized in {"loss", "lost", "defeat", "defeated"}:
+        return "loss"
+
     if bot_color in {"white", "black"}:
         if re.search(r"\b(you|player)\b.{0,30}\b(win|wins|won|victory)\b", normalized):
             return "1-0" if bot_color == "white" else "0-1"
@@ -4751,6 +4756,9 @@ def main() -> int:
             last_name_debug_signature = None
             last_clock_signature = None
             last_fast_polling_state = None
+            last_known_opponent_rating = (
+                load_optional_txt_setting("opponent_rating").strip() or None
+            )
             low_clock_polling_active = False
             settings_window = None
             try:
@@ -4876,6 +4884,16 @@ def main() -> int:
                     )
                     player_name_color = normalize_chess_color(event.get("playerNameColor"))
                     previous_bot_color = active_bot_color
+                    previous_opponent_rating = last_known_opponent_rating
+                    event_opponent_rating = (
+                        event.get("opponent_rating")
+                        or event.get("opponentRating")
+                        or load_optional_txt_setting("opponent_rating")
+                        or None
+                    )
+                    if event_opponent_rating is not None:
+                        last_known_opponent_rating = event_opponent_rating
+                    current_opponent_rating = event_opponent_rating or last_known_opponent_rating
                     active_bot_color = side_resolver.resolve(api_bot_color, player_name_color)
                     white_clock_seconds = parse_clock_seconds(event.get("whiteClock"))
                     black_clock_seconds = parse_clock_seconds(event.get("blackClock"))
@@ -4948,7 +4966,14 @@ def main() -> int:
                     )
                     result_game_number = game_number
                     result_bot_color = (
-                        previous_bot_color if is_new_game_snapshot else active_bot_color
+                        previous_bot_color
+                        if is_new_game_snapshot
+                        else (active_bot_color or previous_bot_color)
+                    )
+                    result_opponent_rating = (
+                        previous_opponent_rating
+                        if is_new_game_snapshot
+                        else current_opponent_rating
                     )
                     if is_new_game_snapshot or is_initial_start_snapshot:
                         if strategy_module is not None:
@@ -5216,12 +5241,7 @@ def main() -> int:
                     game_result = normalize_game_result(
                         raw_game_result, result_board, bot_color=result_bot_color
                     )
-                    opponent_rating = (
-                        event.get("opponent_rating")
-                        or event.get("opponentRating")
-                        or load_optional_txt_setting("opponent_rating")
-                        or None
-                    )
+                    opponent_rating = result_opponent_rating
                     if (
                         strategy_module is not None
                         and result_bot_color in {"white", "black"}
@@ -5251,8 +5271,8 @@ def main() -> int:
                             settings_window.update_game_status(
                                 game_number,
                                 dashboard_board,
-                                bot_color=result_bot_color,
-                                game_result=game_result,
+                                bot_color=active_bot_color,
+                                game_result=(None if is_new_game_snapshot else game_result),
                             )
 
                             # Refresh the advantage bar after an opponent position
@@ -5557,9 +5577,23 @@ def main() -> int:
                                             f"| total move budget={low_clock_total_budget_seconds:.3f}s.",
                                             flush=True,
                                         )
-                                    book_choice = book.choose(engine_board) if book is not None and not low_clock_mode else None
+                                    book_choice = (
+                                        book.choose(
+                                            engine_board,
+                                            consecutive_rank1=getattr(
+                                                strategy_module, "_rank1_selection_streak", 0
+                                            ),
+                                        )
+                                        if book is not None and not low_clock_mode
+                                        else None
+                                    )
 
                                     if book_choice is not None:
+                                        record_external_rank = getattr(
+                                            strategy_module, "record_external_rank_selection", None
+                                        )
+                                        if callable(record_external_rank):
+                                            record_external_rank(int(book_choice.get("rank", 1)) - 1)
                                         pending_opponent_best_cp = None
                                         pending_opponent_color = None
                                         chosen_move = book_choice["move"]
@@ -5684,12 +5718,7 @@ def main() -> int:
                                             f"fen_side_to_move={side_to_move}.",
                                             flush=True,
                                         )
-                                        opponent_rating = (
-                                            event.get("opponent_rating")
-                                            or event.get("opponentRating")
-                                            or load_optional_txt_setting("opponent_rating")
-                                            or None
-                                        )
+                                        opponent_rating = current_opponent_rating
                                         chosen_move, selected_info, selection_meta = strategy_module.choose_stockfish_move(
                                             engine_board,
                                             engine_result,

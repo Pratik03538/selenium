@@ -150,7 +150,11 @@ class GMBook:
         except Exception:
             return None
 
-    def choose(self, board: chess.Board) -> dict[str, Any] | None:
+    def choose(
+        self,
+        board: chess.Board,
+        consecutive_rank1: int | None = None,
+    ) -> dict[str, Any] | None:
         if not self.loaded or self.reader is None:
             self._rank_one_streak = 0
             return None
@@ -204,8 +208,16 @@ class GMBook:
 
         # Book rank is weight-order rank, not Stockfish MultiPV rank.
         # After two consecutive top-book picks, prefer another legal book move.
+        try:
+            active_rank1_streak = (
+                self._rank_one_streak
+                if consecutive_rank1 is None
+                else max(0, int(consecutive_rank1))
+            )
+        except (TypeError, ValueError):
+            active_rank1_streak = self._rank_one_streak
         choice_pool = candidates
-        if self._rank_one_streak >= 2 and len(candidates) > 1:
+        if active_rank1_streak >= 2 and len(candidates) > 1:
             choice_pool = candidates[1:]
 
         weights = [item["weight"] for item in choice_pool]

@@ -33,6 +33,8 @@ class GameResultNormalizationTests(unittest.TestCase):
         self.assertEqual(normalize_game_result("1-0"), "1-0")
         self.assertEqual(normalize_game_result("0:1"), "0-1")
         self.assertEqual(normalize_game_result("½-½"), "1/2-1/2")
+        self.assertEqual(normalize_game_result("win"), "win")
+        self.assertEqual(normalize_game_result("lost"), "loss")
 
     def test_winner_and_resignation_text_are_normalized(self):
         self.assertEqual(normalize_game_result("White won by checkmate"), "1-0")

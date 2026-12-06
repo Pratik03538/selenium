@@ -209,6 +209,18 @@ def _record_rank_selection(rank):
     del _recent_selected_ranks[:-RANK_DIVERSITY_WINDOW]
 
 
+def record_external_rank_selection(rank):
+    """Update the cross-source rank-one streak without mixing source rank histories."""
+    global _rank1_selection_streak
+    try:
+        rank = int(rank)
+    except (TypeError, ValueError):
+        return
+    if rank < 0:
+        return
+    _rank1_selection_streak = _rank1_selection_streak + 1 if rank == 0 else 0
+
+
 def reset_rank_selection_history():
     """Reset rank-diversity state at a confirmed new-game boundary."""
     global _rank1_selection_streak, _recent_selected_ranks

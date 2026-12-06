@@ -63,6 +63,13 @@ class GMBookRankDiversityTests(unittest.TestCase):
             self.assertEqual(self.book._rank_one_streak, 0)
             self.assertEqual(self.book.choose(board)["rank"], 1)
 
+    def test_shared_engine_streak_also_limits_top_book_rank(self):
+        board = chess.Board()
+        with patch("gm_book.random.choices", side_effect=lambda population, weights, k: [population[0]]):
+            selected = self.book.choose(board, consecutive_rank1=2)
+        self.assertEqual(selected["rank"], 2)
+        self.assertEqual(selected["selection_pool_size"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

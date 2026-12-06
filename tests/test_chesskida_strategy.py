@@ -97,6 +97,15 @@ class RankOneStreakTests(unittest.TestCase):
         strategy._record_rank_selection(1)
         self.assertEqual(strategy._rank1_selection_streak, 0)
 
+    def test_external_book_rank_updates_shared_streak_without_mixing_rank_history(self):
+        strategy.reset_rank_selection_history()
+        strategy._record_rank_selection(0)
+        strategy.record_external_rank_selection(0)
+        self.assertEqual(strategy._rank1_selection_streak, 2)
+        self.assertEqual(strategy._recent_selected_ranks, [0])
+        strategy.record_external_rank_selection(1)
+        self.assertEqual(strategy._rank1_selection_streak, 0)
+
 
 class RankDiversityTests(unittest.TestCase):
     def setUp(self):
