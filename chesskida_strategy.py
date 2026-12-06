@@ -94,9 +94,9 @@ HUMAN_WINNING_GUARD_START_CP = 60
 HUMAN_WINNING_GUARD_MAX_DROP_CP = 45
 # Restore the fast-main-baseline rank limits for winning positions.
 # Evaluation and hanging-piece guards still gate every candidate.
-HUMAN_WINNING_GUARD_RANK_CAP = 5
+HUMAN_WINNING_GUARD_RANK_CAP = TRAINING_MULTI_PV - 1
 HUMAN_STRONG_WINNING_CP = 300
-HUMAN_STRONG_WINNING_RANK_CAP = 3
+HUMAN_STRONG_WINNING_RANK_CAP = TRAINING_MULTI_PV - 1
 HUMAN_WINNING_NON_BEST_CHANCE = 0.45
 HUMAN_STRONG_WINNING_NON_BEST_CHANCE = 0.25
 FREE_CAPTURE_MIN_VALUE = 3
@@ -118,8 +118,12 @@ HUMAN_SELECTION_TOP12_MAX_CHANCE = 0.10
 NON_ADVANTAGE_TOP12_MAX_CHANCE = 0.05
 # Avoid recently used MultiPV ranks when other safe choices exist.
 RANK_DIVERSITY_WINDOW = 4
-RANK_USAGE_WINDOW = 12
-RANK_USAGE_TARGET_SHARE = {0: 0.16, 1: 0.24, 2: 0.24, 3: 0.22, 4: 0.14}
+RANK_USAGE_WINDOW = 20
+RANK_USAGE_TARGET_SHARE = {
+    0: 0.07, 1: 0.08, 2: 0.08, 3: 0.08, 4: 0.08,
+    5: 0.08, 6: 0.08, 7: 0.07, 8: 0.07, 9: 0.07,
+    10: 0.06, 11: 0.06, 12: 0.05, 13: 0.04, 14: 0.03,
+}
 MATE_CLEANUP_MAX_REMAINING_PIECES = 1
 MATE_CLEANUP_MIN_VALUE = 1
 MIN_POSITIVE_CP = 5
@@ -224,7 +228,7 @@ def _diversify_rank_pool(candidates, recent_ranks=None, window=RANK_DIVERSITY_WI
     return pool, []
 
 
-def _rank_usage_balance_bonus(rank, history=None):
+def _rank_usage_balance_bonus(rank, history=None, available_ranks=None):
     """Reward under-used safe MultiPV ranks without overriding engine safety."""
     try:
         rank = int(rank)
@@ -245,8 +249,20 @@ def _rank_usage_balance_bonus(rank, history=None):
         return 0.0
 
     observed_share = recent.count(rank) / float(len(recent))
-    target_share = RANK_USAGE_TARGET_SHARE[rank]
-    confidence = min(1.0, len(recent) / 6.0)
+    eligible = set(RANK_USAGE_TARGET_SHARE) if available_ranks is None else {
+        int(item) for item in available_ranks
+        if int(item) in RANK_USAGE_TARGET_SHARE
+    }
+    target_total = sum(
+        RANK_USAGE_TARGET_SHARE[item] for item in eligible
+    )
+    if rank not in eligible or target_total <= 0.0:
+        return 0.0
+    # Normalize targets over only the currently safe candidate ranks. If a
+    # position has just four acceptable lines, those four share 100% of the
+    # usage target rather than being compared against unreachable ranks 5-15.
+    target_share = RANK_USAGE_TARGET_SHARE[rank] / target_total
+    confidence = min(1.0, len(recent) / 8.0)
     bonus = (target_share - observed_share) * 2.5 * confidence
     return max(-0.85, min(0.85, bonus))
 
@@ -315,6 +331,8 @@ def _candidate_preference_features(board, candidate, best_cp):
         "engine_loss_pawns": engine_loss_pawns,
         "rank_two_three": 1.0 if rank in (1, 2) else 0.0,
         "rank_four_five": 1.0 if rank in (3, 4) else 0.0,
+        "rank_six_ten": 1.0 if 5 <= rank <= 9 else 0.0,
+        "rank_eleven_fifteen": 1.0 if 10 <= rank <= 14 else 0.0,
         "rank_recent_reuse": recent_rank_reuse,
         "rank_one_streak": (
             min(1.0, _rank1_selection_streak / 2.0) if rank == 0 else 0.0
@@ -331,7 +349,7 @@ def _candidate_preference_features(board, candidate, best_cp):
 
 
 def _build_preference_pool(
-    board, candidates, best_cp, *, rank_cap=4, max_drop_cp=55,
+    board, candidates, best_cp, *, rank_cap=TRAINING_MULTI_PV - 1, max_drop_cp=95,
     winning_guard=False,
 ):
     """Build a small high-quality candidate pool before learned re-ranking."""
@@ -365,15 +383,18 @@ def _select_with_preference_model(board, candidates, best_cp, best_candidate=Non
         )
         for candidate in pool
     }
+    available_ranks = [int(candidate["rank"]) for candidate in pool]
     scores = [
         _PREFERENCE_MODEL.score(feature_by_rank[int(candidate["rank"])])
-        + _rank_usage_balance_bonus(candidate["rank"])
+        + _rank_usage_balance_bonus(
+            candidate["rank"], available_ranks=available_ranks
+        )
         for candidate in pool
     ]
     top_score = max(scores)
     # A warmer softmax lets several engine-approved, near-equal moves remain
     # genuinely selectable instead of collapsing to the current top line.
-    temperature = 0.72
+    temperature = 0.90
     weights = [
         max(0.001, min(1000.0, math.exp(
             max(-20.0, min(0.0, (score - top_score) / temperature))
@@ -1675,9 +1696,9 @@ def adaptive_accuracy_profile(
     opponent_accuracy,
     sample_count
 ):
-    # Keep the ordinary preference model on the engine's top six candidates;
-    # ranks deeper than #5 are not a normal human-style choice.
-    max_rank = min(TRAINING_MULTI_PV - 1, 4)
+    # All 15 Stockfish MultiPV candidates may enter the selector; evaluation
+    # and tactical-safety gates still decide which ranks are eligible.
+    max_rank = TRAINING_MULTI_PV - 1
 
     if (
         opponent_accuracy is None
@@ -3702,10 +3723,10 @@ def choose_stockfish_move(
         # Build a slightly wider lower-rank-only pool using the same engine
         # candidates and the same rank cap. The extra band is small and is
         # used only to create human-like choice diversity.
-        # Rebuild a compact, quality-bounded pool from all analysed lines. This
-        # can recover a safe #2/#3 when the older diversity branch had filtered it
-        # out, but it never wanders to distant MultiPV ranks.
-        preference_drop_cp = 35 if winning_guard else 50
+        # Rebuild a wider but still evaluation-bounded pool from all 15 lines.
+        # Winning positions stay tightly protected; ordinary positive positions
+        # can use up to 95cp of engine loss, never a line that evaluates <= 0.
+        preference_drop_cp = 45 if winning_guard else 95
         preference_pool = _build_preference_pool(
             board,
             candidates,
@@ -3784,9 +3805,9 @@ def choose_stockfish_move(
     safe, near_equal_floor, near_equal_drop_cap = _near_equal_selection_pool(
         candidates,
         best_cp,
-        min(adaptive_max_rank, 4),
+        adaptive_max_rank,
         variation_scale=variation_scale,
-        max_drop_cp=60,
+        max_drop_cp=105,
     )
 
     if not safe:
@@ -3794,7 +3815,7 @@ def choose_stockfish_move(
 
     selection_safe = [
         candidate for candidate in safe
-        if int(candidate["rank"]) <= min(adaptive_max_rank, 4)
+        if int(candidate["rank"]) <= adaptive_max_rank
     ]
     if not selection_safe:
         selection_safe = [best]
