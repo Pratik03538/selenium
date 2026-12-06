@@ -24,6 +24,95 @@ class OpponentMoveQualityTests(unittest.TestCase):
         self.assertIsNone(strategy.opponent_move_centipawn_loss(100, "unknown"))
 
 
+class BotPlayingProfileTests(unittest.TestCase):
+    def setUp(self):
+        strategy.reset_rank_selection_history()
+
+    def tearDown(self):
+        strategy.reset_rank_selection_history()
+
+    def test_difficulty_and_personality_aliases_are_normalized(self):
+        profile = strategy.get_bot_playing_profile("easy", "attacking")
+        self.assertEqual(profile["difficulty"], "beginner")
+        self.assertEqual(profile["personality"], "aggressive")
+
+        profile = strategy.get_bot_playing_profile("very hard", "solid")
+        self.assertEqual(profile["difficulty"], "expert")
+        self.assertEqual(profile["personality"], "defensive")
+
+    def test_invalid_profile_values_fall_back_to_balanced_intermediate(self):
+        profile = strategy.get_bot_playing_profile("unknown-level", "unknown-style")
+        self.assertEqual(profile["difficulty"], "intermediate")
+        self.assertEqual(profile["personality"], "balanced")
+
+    def test_beginner_allows_a_wider_near_equal_candidate_window_than_expert(self):
+        board = chess.Board()
+        board.push_san("e4")
+        board.push_san("e5")
+        moves = [
+            chess.Move.from_uci("g1f3"),
+            chess.Move.from_uci("d2d4"),
+            chess.Move.from_uci("f1c4"),
+            chess.Move.from_uci("b1c3"),
+        ]
+        scores = [-500, -540, -570, -650]
+        infos = [
+            {
+                "pv": [move],
+                "score": chess.engine.PovScore(chess.engine.Cp(cp), board.turn),
+            }
+            for move, cp in zip(moves, scores)
+        ]
+
+        with patch.object(strategy.random, "random", return_value=1.0):
+            with patch.object(strategy.random, "uniform", return_value=10000.0):
+                beginner_move, _info, beginner_meta = strategy.choose_stockfish_move(
+                    board, infos, bot_color=board.turn,
+                    bot_difficulty="beginner",
+                )
+        strategy.reset_rank_selection_history()
+        with patch.object(strategy.random, "random", return_value=1.0):
+            with patch.object(strategy.random, "uniform", return_value=10000.0):
+                expert_move, _info, expert_meta = strategy.choose_stockfish_move(
+                    board, infos, bot_color=board.turn,
+                    bot_difficulty="expert",
+                )
+
+        self.assertEqual(beginner_move, moves[3])
+        self.assertEqual(beginner_meta["rank"], 3)
+        self.assertEqual(expert_move, moves[0])
+        self.assertEqual(expert_meta["rank"], 0)
+
+    def test_aggressive_style_prefers_a_check_over_a_quiet_rook_move(self):
+        board = chess.Board("7k/8/8/8/8/8/8/R5K1 w - - 0 1")
+        checking_move = chess.Move.from_uci("a1a8")
+        quiet_move = chess.Move.from_uci("a1a2")
+        self.assertTrue(board.gives_check(checking_move))
+
+        aggressive_check = strategy._candidate_personality_weight(
+            board, checking_move, "aggressive"
+        )
+        aggressive_quiet = strategy._candidate_personality_weight(
+            board, quiet_move, "aggressive"
+        )
+        balanced_check = strategy._candidate_personality_weight(
+            board, checking_move, "balanced"
+        )
+
+        self.assertGreater(aggressive_check, aggressive_quiet)
+        self.assertEqual(balanced_check, 1.0)
+
+    def test_positional_style_rewards_central_development(self):
+        board = chess.Board()
+        central = chess.Move.from_uci("b1c3")
+        edge = chess.Move.from_uci("b1a3")
+
+        self.assertGreater(
+            strategy._candidate_personality_weight(board, central, "positional"),
+            strategy._candidate_personality_weight(board, edge, "positional"),
+        )
+
+
 class NearEqualRecoveryPoolTests(unittest.TestCase):
     def test_non_winning_position_allows_bounded_70cp_recovery_band(self):
         candidates = [
