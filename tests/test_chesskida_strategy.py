@@ -226,6 +226,50 @@ class LosingPositionIntegrationTests(unittest.TestCase):
         self.assertLessEqual(meta["current_cp"] - meta["selected_cp"], 70)
 
 
+class LearnedPreferenceCandidateTests(unittest.TestCase):
+    def setUp(self):
+        strategy.reset_rank_selection_history()
+
+    def test_adaptive_profile_uses_top_five_engine_candidates(self):
+        profile = strategy.adaptive_accuracy_profile(90.0, 12)
+        self.assertEqual(profile["max_rank"], 4)
+
+    def test_preference_pool_caps_rank_and_centipawn_drop(self):
+        board = chess.Board("4k3/8/8/8/8/8/4N3/4K3 w - - 0 1")
+        moves = list(board.legal_moves)[:6]
+        scores = [100, 90, 80, 70, 55, 54]
+        candidates = [
+            {"rank": rank, "move": move, "cp": score, "info": {}}
+            for rank, (move, score) in enumerate(zip(moves, scores))
+        ]
+
+        pool = strategy._build_preference_pool(
+            board, candidates, 100, rank_cap=4, max_drop_cp=45
+        )
+
+        self.assertEqual([item["rank"] for item in pool], [0, 1, 2, 3, 4])
+
+    def test_same_piece_reversal_is_detected_as_a_style_repeat(self):
+        board = chess.Board()
+        for san in ("Nf3", "d6"):
+            board.push_san(san)
+        retreat = chess.Move.from_uci("f3g1")
+        features = strategy._candidate_preference_features(
+            board, {"move": retreat, "rank": 0, "cp": 0}, 0
+        )
+        self.assertEqual(features["same_piece_repeat"], 1.0)
+
+    def test_two_rank_one_picks_force_a_safe_alternative_when_available(self):
+        candidates = [
+            {"rank": 0, "cp": 100},
+            {"rank": 1, "cp": 90},
+            {"rank": 2, "cp": 85},
+        ]
+        pool, limited = strategy._limit_rank1_streak_pool(candidates, 2)
+        self.assertTrue(limited)
+        self.assertEqual([item["rank"] for item in pool], [1, 2])
+
+
 class MaterialSafetyAndPriorityTests(unittest.TestCase):
     def test_detects_a_move_that_uncovers_a_free_rook(self):
         # The knight is not itself hanging after e2-c1, but vacating e2 opens
@@ -302,15 +346,20 @@ class MaterialSafetyAndPriorityTests(unittest.TestCase):
         # A lower-ranked but still in-band choice is now intentional.
         # Force the normal selector's lower-rank path so this regression test
         # stays deterministic instead of occasionally sampling the top two.
-        with patch.object(strategy.random, "random", return_value=1.0):
+        with patch.object(
+            strategy.random, "choices",
+            side_effect=lambda population, weights, k: [population[-1]],
+        ):
             selected_move, _selected_info, meta = strategy.choose_stockfish_move(
                 board, multipv_infos, bot_color=board.turn
             )
 
         self.assertIn(selected_move, moves)
         self.assertEqual(meta["rank"], 2)
-        self.assertGreaterEqual(meta["selected_cp"], -570)
-        self.assertLessEqual(meta["current_cp"] - meta["selected_cp"], 70)
+        self.assertGreaterEqual(meta["selected_cp"], -560)
+        self.assertLessEqual(meta["current_cp"] - meta["selected_cp"], 60)
+        self.assertIn("preference_feedback", meta)
+        self.assertEqual(meta["preference_model"]["state"], "online-pairwise")
 
     def test_safe_free_capture_has_priority_in_a_losing_evaluation(self):
         board = chess.Board("q6k/8/8/8/8/8/8/R3K3 w - - 0 1")
