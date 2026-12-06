@@ -56,6 +56,8 @@ class OnlinePreferenceModelTests(unittest.TestCase):
             model = OnlinePreferenceModel(path=Path(directory) / "preference.json")
             self.assertGreaterEqual(model.weights["rank_two_three"], 0.72)
             self.assertGreaterEqual(model.weights["rank_four_five"], 0.48)
+            self.assertGreaterEqual(model.weights["rank_six_ten"], 0.30)
+            self.assertGreaterEqual(model.weights["rank_eleven_fifteen"], 0.12)
             self.assertAlmostEqual(model.weights["engine_loss_pawns"], -2.0)
 
     def test_v1_model_state_migrates_without_losing_feedback_samples(self):
@@ -64,7 +66,7 @@ class OnlinePreferenceModelTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "preference.json"
             path.write_text(json.dumps({
-                "version": 1,
+                "version": 2,
                 "samples": 11,
                 "weights": {
                     "engine_loss_pawns": -3.25,
