@@ -4533,6 +4533,7 @@ def main() -> int:
     opponent_match_history: list[float] = []
     opponent_pressure = False
     recorded_game_result_keys: set[str] = set()
+    game_session_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     # If the site exposes the clock from game start, estimate the base time
     # from its first valid reading. Optional TXT keys can make this explicit:
     # time_control_seconds=60 and clock_increment_seconds=0.
@@ -5095,7 +5096,7 @@ def main() -> int:
                         and active_bot_color in {"white", "black"}
                         and game_result is not None
                     ):
-                        result_key = f"{game_number}:{str(game_result).strip()}"
+                        result_key = f"{game_session_id}:{game_number}:{str(game_result).strip()}"
                         if result_key not in recorded_game_result_keys:
                             match_profile = strategy_module.record_bot_game_result(
                                 game_result, active_bot_color, result_key,

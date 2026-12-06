@@ -1230,16 +1230,14 @@ def build_analysis(
     mover_color = before_board.turn
 
     try:
-        if best_info is None:
-            best_info = engine.analyse(
-                before_board,
-                chess.engine.Limit(
-                    depth=ANALYSIS_DEPTH,
-                    time=ANALYSIS_TIME
-                )
-            )
-
-        best_score_obj = best_info.get(
+        quality_limit = chess.engine.Limit(
+            depth=ANALYSIS_DEPTH,
+            time=ANALYSIS_TIME
+        )
+        # Do not compare the tracker's deeper move-search result against a
+        # shallow post-move result. Use an equal-limit pre/post pair for CPL.
+        quality_before_info = engine.analyse(before_board, quality_limit)
+        best_score_obj = quality_before_info.get(
             "score"
         )
 
@@ -1256,18 +1254,12 @@ def build_analysis(
             best_score_white
         )
 
-        best_move = best_info.get(
+        best_move = quality_before_info.get(
             "pv",
             [None]
         )[0]
 
-        after_info = engine.analyse(
-            after_board,
-            chess.engine.Limit(
-                depth=ANALYSIS_DEPTH,
-                time=ANALYSIS_TIME
-            )
-        )
+        after_info = engine.analyse(after_board, quality_limit)
 
         after_score_obj = after_info.get(
             "score"
