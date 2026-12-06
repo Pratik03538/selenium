@@ -3749,7 +3749,7 @@ def choose_stockfish_move(
         best_cp,
         min(adaptive_max_rank, 4),
         variation_scale=variation_scale,
-        max_drop_cp=55,
+        max_drop_cp=60,
     )
 
     if not safe:
