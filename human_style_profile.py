@@ -6,8 +6,9 @@ import threading
 from collections import deque
 from pathlib import Path
 
-ACCURACY_FLOOR = 70.0
-ACCURACY_CEILING = 93.0
+ACCURACY_TARGET = 90.0
+ACCURACY_FLOOR = 88.0
+ACCURACY_CEILING = 92.0
 MOVE_WINDOW = 40
 RESULT_WINDOW = 20
 MIN_MOVE_SAMPLES = 5
@@ -135,16 +136,17 @@ class AdaptiveHumanStyleController:
         try:
             cpl = float(centipawn_loss)
         except (TypeError, ValueError, OverflowError):
-            return self.profile(opponent_rating)
+            return self.profile()
         if not math.isfinite(cpl) or cpl < 0:
-            return self.profile(opponent_rating)
+            return self.profile()
         with self._lock:
             self._moves.append({
                 "cpl": min(400.0, cpl),
                 "rating_band": _rating_band(opponent_rating),
             })
             self._save()
-            return self.profile(opponent_rating)
+            # One balanced AI target is learned across the full opponent pool.
+            return self.profile()
 
     def record_game_result(self, result, bot_color, game_key, opponent_rating=None):
         """Record a confirmed game result once; unknown result strings are ignored."""
@@ -154,7 +156,7 @@ class AdaptiveHumanStyleController:
             return None
         with self._lock:
             if key in self._seen_game_keys:
-                return self.profile(opponent_rating)
+                return self.profile()
             self._results.append({
                 "game_key": key,
                 "outcome": outcome,
@@ -165,22 +167,26 @@ class AdaptiveHumanStyleController:
                 {row["game_key"] for row in self._results}
             )
             self._save()
-            return self.profile(opponent_rating)
+            return self.profile()
 
     def profile(self, opponent_rating=None):
-        """Return rolling performance for the selected opponent rating band."""
-        band = _rating_band(opponent_rating)
+        """Return rolling bot performance; no rating means one pool across all opponents."""
+        band = _rating_band(opponent_rating) if opponent_rating is not None else None
         with self._lock:
-            moves = [
-                row for row in self._moves if row["rating_band"] == band
-            ][-self.move_window:]
+            move_rows = (
+                [row for row in self._moves if row["rating_band"] == band]
+                if band is not None else list(self._moves)
+            )
+            moves = move_rows[-self.move_window:]
             cpls = [float(row["cpl"]) for row in moves]
             avg_cpl = sum(cpls) / len(cpls) if cpls else None
             accuracy = internal_accuracy_from_cpl(avg_cpl)
 
-            results = [
-                row for row in self._results if row["rating_band"] == band
-            ][-self.result_window:]
+            result_rows = (
+                [row for row in self._results if row["rating_band"] == band]
+                if band is not None else list(self._results)
+            )
+            results = result_rows[-self.result_window:]
             count = len(results)
             wins = sum(row["outcome"] == "win" for row in results)
             draws = sum(row["outcome"] == "draw" for row in results)
@@ -190,26 +196,26 @@ class AdaptiveHumanStyleController:
             scale = 1.0
             states = []
             if len(cpls) >= MIN_MOVE_SAMPLES and accuracy is not None:
-                if accuracy > ACCURACY_CEILING:
-                    scale *= 1.18
-                    states.append("accuracy-above-target")
-                elif accuracy < ACCURACY_FLOOR:
-                    scale *= 0.78
-                    states.append("accuracy-below-target")
+                if accuracy < ACCURACY_FLOOR:
+                    # Below target: tighten toward the best safe continuations.
+                    scale *= 0.82
+                    states.append("bot-quality-below-90-target")
+                elif accuracy > ACCURACY_CEILING:
+                    # Above target: allow a little more variety within safe lines.
+                    scale *= 1.08
+                    states.append("bot-quality-above-90-target")
                 else:
-                    states.append("accuracy-in-target")
+                    states.append("bot-quality-on-target")
             if count >= MIN_RESULT_SAMPLES and score is not None:
                 if score > 0.65:
-                    scale *= 1.12
-                    states.append("bot-winning-too-often")
+                    states.append("bot-winning-more-often")
                 elif score < 0.45:
-                    scale *= 0.88
-                    states.append("bot-losing-too-often")
+                    states.append("bot-losing-more-often")
                 else:
                     states.append("match-score-balanced")
-            scale = max(0.65, min(1.35, scale))
+            scale = max(0.65, min(1.20, scale))
             return {
-                "rating_band": band,
+                "rating_band": band if band is not None else "all-opponents",
                 "accuracy": round(accuracy, 2) if accuracy is not None else None,
                 "average_cpl": round(avg_cpl, 2) if avg_cpl is not None else None,
                 "move_samples": len(cpls),
@@ -220,5 +226,6 @@ class AdaptiveHumanStyleController:
                 "losses": losses,
                 "variation_scale": round(scale, 3),
                 "state": "+".join(states) if states else "warmup",
-                "accuracy_target": [ACCURACY_FLOOR, ACCURACY_CEILING],
+                "accuracy_target": ACCURACY_TARGET,
+                "accuracy_band": [ACCURACY_FLOOR, ACCURACY_CEILING],
             }
