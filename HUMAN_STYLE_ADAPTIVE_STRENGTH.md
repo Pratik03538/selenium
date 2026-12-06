@@ -42,18 +42,26 @@ legal candidates and remains authoritative for engine evaluation, tactics,
 forced mate, capture safety and promotion. The ML layer cannot create a move or
 override those tactical branches.
 
-The preference pool is bounded to the top five MultiPV candidates. In clearly
-winning positions the normal alternative window is at most 35cp; other positive
-positions use at most 50cp; near-equal/losing positions use at most 60cp. Strong
-winning guards can tighten the rank cap further. Deep candidates such as #15
-are not routine style options.
+All 15 Stockfish MultiPV candidates can enter the preference pool. The normal
+positive-position alternative window is at most 95cp; clearly winning positions
+remain tighter at 45cp, while near-equal/losing positions can consider up to
+105cp of engine loss. Candidates must still pass legality, evaluation and
+material-safety checks; positive positions cannot select a candidate evaluated
+at or below zero. Deeper ranks receive lower long-run usage targets and stronger
+engine-loss penalties, but are no longer excluded by a hard #5 ceiling.
 
 The model uses engine loss, rank #2/#3 preference, recently reused ranks,
 same-piece repeats, repeated moves, minor-piece development, castling,
-centralization and tactical move flags. After two consecutive ordinary #1
-choices, #1 is removed from the pool when a safe alternative remains. Forced
+centralization and tactical move flags. After one consecutive ordinary #1
+choice, #1 is removed from the pool when a safe alternative remains. Forced
 mate, forced defence, safe captures, promotions and low-clock emergency moves
 remain exempt.
+
+A rolling 20-selection rank-balance prior spans #1 through #15. Usage targets
+are normalized over the ranks actually available in the current safe pool, so
+the selector does not penalize a position for ranks that are not eligible.
+Ranks #6–#10 and #11–#15 have separate learnable features. These targets are
+soft distribution preferences, not quotas.
 
 After a completed move, its post-move CPL is compared with the best engine line.
 A bounded online pairwise update adjusts only the style-preference weights;
@@ -117,9 +125,10 @@ training environments.
 
 The current selection layer keeps Stockfish legality, tactical priorities, and
 bounded centipawn-loss filters authoritative. Within the remaining safe
-candidate pool, it applies a rolling 12-selection usage balance targeting
-approximately 16% rank #1, 24% rank #2, 24% rank #3, 22% rank #4, and 14%
-rank #5 when those ranks are available. These are soft targets, not guarantees:
+candidate pool, it applies a rolling 20-selection usage balance across all 15 MultiPV ranks.
+Targets taper from 7–8% for the stronger early ranks to 3% for rank #15, and
+are normalized over only the currently safe ranks. These are soft targets, not
+guarantees:
 the selector will not choose a rank that fails the engine-quality or material
 safety gates. Rank #1 is limited to one consecutive ordinary/book selection
 when a safe alternative exists. Opening-book weights are compressed with a
