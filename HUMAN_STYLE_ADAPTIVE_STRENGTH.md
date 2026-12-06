@@ -43,6 +43,40 @@ polling remains fast; console clock messages are throttled to whole-second
 changes. For a fixed private training opponent, set `opponent_rating=1800` (replace with that opponent's rating) in
 `tracker_settings.txt`; otherwise the opponent remains `unrated`.
 
+## Website AI opponent profiles
+
+The selector exposes two per-game inputs so the website/backend can load the
+player's selected opponent settings without relying on a global tracker setting:
+
+```python
+move, info, meta = choose_stockfish_move(
+    board,
+    multipv_infos,
+    bot_color=board.turn,
+    bot_difficulty=user_selected_difficulty,
+    bot_personality=user_selected_personality,
+)
+```
+
+Supported difficulty levels are `beginner`, `casual`, `intermediate`,
+`advanced`, `expert`, and `master` (aliases such as `easy`, `normal`,
+and `hard` are normalized). Difficulty adjusts the safe evaluation-loss
+window, candidate rank ceiling, and selection temperature. It does not permit
+illegal moves, bypass forced tactics, or disable the existing winning-position
+guard.
+
+Supported personalities are `balanced`, `aggressive`, `positional`,
+`defensive`, and `tactical`. Personality contributes only a bounded
+tie-break weight: checks/captures for attacking styles, central development
+and castling for positional style, and fewer immediate checking replies for
+defensive style. Stockfish evaluation, legality, tactical priorities, and
+existing safety checks remain authoritative.
+
+The backend should store difficulty/personality per user or per game and pass
+them explicitly to `choose_stockfish_move`; do not use a single global profile
+when users can select different opponents. Show that the opponent is an AI
+opponent in the product UI.
+
 ## Persistence
 Rolling CPL, result labels, rating bands and local game keys are saved in
 chesskida_adaptive_profile.json. The file is in .gitignore.
