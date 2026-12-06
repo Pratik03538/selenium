@@ -96,6 +96,12 @@ def normalize_game_result(
         if (left, right) == ("0", "1"):
             return "0-1"
 
+    winner_token = normalized.replace("_", " ").strip()
+    if winner_token in {"white", "white win", "white wins", "white won", "white winner"}:
+        return "1-0"
+    if winner_token in {"black", "black win", "black wins", "black won", "black winner"}:
+        return "0-1"
+
     if re.search(
         r"\b(draw|drawn|stalemate|agreement|insufficient material|threefold|fivefold|repetition|75[- ]move|50[- ]move)\b",
         normalized,
@@ -133,6 +139,10 @@ def normalize_game_result(
         return "loss"
 
     if bot_color in {"white", "black"}:
+        if re.search(r"\b(opponent|other player)\b.{0,40}\b(resign(?:ed|s|ation)?|lost|loses|flagged|timeout|timed out|checkmated|surrendered)\b", normalized):
+            return "1-0" if bot_color == "white" else "0-1"
+        if re.search(r"\b(opponent|other player)\b.{0,40}\b(win|wins|won|victory)\b", normalized):
+            return "0-1" if bot_color == "white" else "1-0"
         if re.search(r"\b(you|player)\b.{0,30}\b(win|wins|won|victory)\b", normalized):
             return "1-0" if bot_color == "white" else "0-1"
         if re.search(r"\b(you|player)\b.{0,30}\b(lose|loses|lost|defeat|defeated)\b", normalized):
@@ -1956,7 +1966,7 @@ function refresh(forceRoots = false) {
 state.observer = new MutationObserver(() => refresh(false));
 state.observer.observe(document.documentElement, {
   subtree: true, childList: true, characterData: true, attributes: true,
-  attributeFilter: ['class', 'style', 'title', 'aria-label', 'aria-valuetext', 'aria-valuenow', 'data-clock', 'data-remaining-time', 'data-fen', 'data-ply', 'data-time', 'data-result', 'data-turn']
+  attributeFilter: ['class', 'style', 'title', 'aria-label', 'aria-valuetext', 'aria-valuenow', 'data-clock', 'data-remaining-time', 'data-fen', 'data-ply', 'data-time', 'data-result', 'data-outcome', 'data-winner', 'data-score', 'data-turn']
 });
 window.__liveGameApiReader = {
   observer: state.observer,

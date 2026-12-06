@@ -31,12 +31,16 @@ losses, or blunders.
   consecutive top-book choices, another legal book move is used when available;
   a one-entry book is never blocked.
 - Engine and opening-book rank histories reset at a detected new game.
+- The rank-one streak is shared across engine and book choices, but source
+  rank histories remain separate.
 
 ## Results and ratings
 Visible result labels are normalized to PGN scores. Checkmate, stalemate and
 other board-verifiable terminal results are derived from the authoritative FEN
-when the page does not expose a result label. For a fixed private training
-opponent, set `opponent_rating=1800` (replace with that opponent's rating) in
+when the page does not expose a result label. Premove analysis failures now
+report the exception class rather than only a generic failure token. Clock
+polling remains fast; console clock messages are throttled to whole-second
+changes. For a fixed private training opponent, set `opponent_rating=1800` (replace with that opponent's rating) in
 `tracker_settings.txt`; otherwise the opponent remains `unrated`.
 
 ## Persistence

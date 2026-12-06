@@ -41,6 +41,10 @@ class GameResultNormalizationTests(unittest.TestCase):
         self.assertEqual(normalize_game_result("Black resigned"), "1-0")
         self.assertEqual(normalize_game_result("White resigned"), "0-1")
         self.assertEqual(normalize_game_result("Draw by agreement"), "1/2-1/2")
+        self.assertEqual(normalize_game_result("Opponent resigned", bot_color="white"), "1-0")
+        self.assertEqual(normalize_game_result("Opponent won", bot_color="white"), "0-1")
+        self.assertEqual(normalize_game_result("white"), "1-0")
+        self.assertEqual(normalize_game_result("black"), "0-1")
 
     def test_checkmate_is_derived_when_result_text_is_missing(self):
         board = chess.Board()
