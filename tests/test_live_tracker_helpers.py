@@ -86,6 +86,79 @@ class PremoveDiagnosticTests(unittest.TestCase):
         self.assertIn("unexpected test-only analysis keyword", reason)
 
 
+class PremoveSafetyHardeningTests(unittest.TestCase):
+    def test_unverified_bot_side_is_rejected_before_engine_analysis(self):
+        class NeverCalledEngine:
+            def __init__(self):
+                self.calls = 0
+
+            def analyse(self, *_args, **_kwargs):
+                self.calls += 1
+                raise AssertionError("engine must not run for an unverified side")
+
+        for bot_color in (None, "", "unconfirmed", "WHITE"):
+            with self.subTest(bot_color=bot_color):
+                engine = NeverCalledEngine()
+                move, reply, reason = choose_premove_candidate(
+                    engine,
+                    chess.Board(),
+                    strategy_module=object(),
+                    bot_color=bot_color,
+                    args=SimpleNamespace(
+                        engine_time=0.75,
+                        opening_premove_fullmove_max=10,
+                        move_input="api",
+                    ),
+                )
+                self.assertIsNone(move)
+                self.assertIsNone(reply)
+                self.assertEqual(reason, "bot-side-unverified")
+                self.assertEqual(engine.calls, 0)
+
+    def test_opening_premove_is_skipped_when_only_one_safe_candidate_survives(self):
+        initial_board = chess.Board()
+        initial_fen = initial_board.fen()
+        predicted_reply = chess.Move.from_uci("e2e4")
+        only_continuation = chess.Move.from_uci("e7e5")
+        zero_score = chess.engine.PovScore(chess.engine.Cp(0), chess.WHITE)
+
+        class SingleCandidateEngine:
+            def analyse(self, board, _limit, **_kwargs):
+                if board.fen() == initial_fen:
+                    return [{"pv": [predicted_reply], "score": zero_score}]
+                if board.peek() == predicted_reply:
+                    return [{"pv": [only_continuation], "score": zero_score}]
+                return {"score": zero_score}
+
+        class SafeStrategy:
+            @staticmethod
+            def side_material(_board, _color):
+                return 0
+
+            @staticmethod
+            def candidate_hangs_own_piece(_board, _move):
+                return False
+
+            @staticmethod
+            def candidate_exposes_free_major_piece(_board, _move):
+                return False
+
+        move, reply, reason = choose_premove_candidate(
+            SingleCandidateEngine(),
+            initial_board,
+            strategy_module=SafeStrategy(),
+            bot_color="black",
+            args=SimpleNamespace(
+                engine_time=0.75,
+                opening_premove_fullmove_max=10,
+                move_input="api",
+            ),
+        )
+        self.assertIsNone(move)
+        self.assertEqual(reply, predicted_reply)
+        self.assertEqual(reason, "opening-insufficient-safe-candidate-pool=1")
+
+
 class PlayerSideResolverTests(unittest.TestCase):
     def test_name_only_side_requires_two_consistent_snapshots(self):
         resolver = PlayerSideResolver(player_name_enabled=True)
