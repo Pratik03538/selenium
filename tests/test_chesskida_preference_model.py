@@ -8,22 +8,24 @@ from chesskida_preference_model import OnlinePreferenceModel
 
 class OnlinePreferenceModelTests(unittest.TestCase):
     def test_engine_loss_dominates_small_rank_preference(self):
-        model = OnlinePreferenceModel(path=Path(tempfile.gettempdir()) / "unused-pref-model.json")
-        best = model.score({"engine_loss_pawns": 0.0})
-        lower_quality = model.score({
-            "engine_loss_pawns": 0.25,
-            "rank_two_three": 1.0,
-        })
-        self.assertGreater(best, lower_quality)
+        with tempfile.TemporaryDirectory() as directory:
+            model = OnlinePreferenceModel(path=Path(directory) / "preference.json")
+                best = model.score({"engine_loss_pawns": 0.0})
+            lower_quality = model.score({
+                "engine_loss_pawns": 0.25,
+                "rank_two_three": 1.0,
+            })
+            self.assertGreater(best, lower_quality)
 
     def test_rank_two_three_gets_a_small_preference_when_quality_is_equal(self):
-        model = OnlinePreferenceModel(path=Path(tempfile.gettempdir()) / "unused-pref-model.json")
-        best = model.score({"engine_loss_pawns": 0.0})
-        alternative = model.score({
-            "engine_loss_pawns": 0.0,
-            "rank_two_three": 1.0,
-        })
-        self.assertGreater(alternative, best)
+        with tempfile.TemporaryDirectory() as directory:
+            model = OnlinePreferenceModel(path=Path(directory) / "preference.json")
+            best = model.score({"engine_loss_pawns": 0.0})
+            alternative = model.score({
+                "engine_loss_pawns": 0.0,
+                "rank_two_three": 1.0,
+            })
+            self.assertGreater(alternative, best)
 
     def test_bad_cpl_feedback_reduces_the_style_preference_weight(self):
         with tempfile.TemporaryDirectory() as directory:
