@@ -43,39 +43,35 @@ polling remains fast; console clock messages are throttled to whole-second
 changes. For a fixed private training opponent, set `opponent_rating=1800` (replace with that opponent's rating) in
 `tracker_settings.txt`; otherwise the opponent remains `unrated`.
 
-## Website AI opponent profiles
+## Single balanced website AI opponent
 
-The selector exposes two per-game inputs so the website/backend can load the
-player's selected opponent settings without relying on a global tracker setting:
+There are no beginner/expert levels or selectable personalities. Every user gets
+one balanced opponent. The backend passes actual per-move opponent quality to
+the selector so it can respond to the opponent's current standard during the
+game rather than relying on a preset rating.
 
-```python
-move, info, meta = choose_stockfish_move(
-    board,
-    multipv_infos,
-    bot_color=board.turn,
-    bot_difficulty=user_selected_difficulty,
-    bot_personality=user_selected_personality,
-)
-```
+The opponent model uses a weighted rolling window of up to 12 comparable
+engine-evaluated opponent moves. It waits for five usable samples before
+changing its candidate window:
+- Below 65/100: broader safe candidate window.
+- 65–78: moderately broad window.
+- 78–88: balanced window.
+- 88–95: tighter window.
+- 95 and above: tightest window.
 
-Supported difficulty levels are `beginner`, `casual`, `intermediate`,
-`advanced`, `expert`, and `master` (aliases such as `easy`, `normal`,
-and `hard` are normalized). Difficulty adjusts the safe evaluation-loss
-window, candidate rank ceiling, and selection temperature. It does not permit
-illegal moves, bypass forced tactics, or disable the existing winning-position
-guard.
+The bot's own post-move centipawn loss (CPL) is also monitored across all
+opponents. The project quality indicator is
+`100 - 0.25 * average_CPL`, clamped to 0–100. A 90 indicator corresponds to
+about 40 average CPL in this project-specific measure. After five samples,
+quality below 88 narrows selection toward the best safe continuations; quality
+above 92 permits only a modest widening among safe alternatives. Between 88
+and 92, the bot keeps the balanced default distribution. Match win/loss rate
+is recorded for reporting but does not change this 90-quality controller.
 
-Supported personalities are `balanced`, `aggressive`, `positional`,
-`defensive`, and `tactical`. Personality contributes only a bounded
-tie-break weight: checks/captures for attacking styles, central development
-and castling for positional style, and fewer immediate checking replies for
-defensive style. Stockfish evaluation, legality, tactical priorities, and
-existing safety checks remain authoritative.
-
-The backend should store difficulty/personality per user or per game and pass
-them explicitly to `choose_stockfish_move`; do not use a single global profile
-when users can select different opponents. Show that the opponent is an AI
-opponent in the product UI.
+This is **not an official Chess.com/Lichess accuracy calculation** and 90 is
+a rolling target, not a guarantee for every game. Forced mate, tactical
+defence, legal moves and material safety always take priority. The UI should
+identify the opponent as an AI opponent.
 
 ## Persistence
 Rolling CPL, result labels, rating bands and local game keys are saved in
