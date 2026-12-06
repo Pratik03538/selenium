@@ -66,6 +66,30 @@ class AdaptiveHumanStyleControllerTests(unittest.TestCase):
         self.assertEqual(self.controller.profile(1800)["accuracy"], 100.0)
         self.assertEqual(self.controller.profile(2200)["move_samples"], 1)
 
+    def test_each_rating_band_has_an_independent_rolling_window(self):
+        controller = AdaptiveHumanStyleController(
+            self.path, move_window=5, result_window=5
+        )
+        for index in range(6):
+            controller.record_move(0, 1800)
+            controller.record_move(200, 2200)
+            controller.record_game_result("1-0", "white", f"a-{index}", 1800)
+            controller.record_game_result("0-1", "white", f"b-{index}", 2200)
+        lower = controller.profile(1800)
+        higher = controller.profile(2200)
+        self.assertEqual(lower["move_samples"], 5)
+        self.assertEqual(higher["move_samples"], 5)
+        self.assertEqual(lower["match_samples"], 5)
+        self.assertEqual(higher["match_samples"], 5)
+        self.assertEqual(lower["wins"], 5)
+        self.assertEqual(higher["losses"], 5)
+
+    def test_unrated_opponent_does_not_borrow_rated_samples(self):
+        for _ in range(5):
+            self.controller.record_move(0, 1800)
+        self.assertIsNone(self.controller.profile()["accuracy"])
+        self.assertEqual(self.controller.profile()["move_samples"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()

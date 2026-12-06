@@ -12,6 +12,7 @@ MOVE_WINDOW = 40
 RESULT_WINDOW = 20
 MIN_MOVE_SAMPLES = 5
 MIN_RESULT_SAMPLES = 5
+MAX_RATING_BANDS = 21  # 0–4000 rating range in 200-point buckets
 
 
 def internal_accuracy_from_cpl(average_cpl):
@@ -80,8 +81,8 @@ class AdaptiveHumanStyleController:
         self.move_window = max(5, int(move_window))
         self.result_window = max(5, int(result_window))
         self._lock = threading.RLock()
-        self._moves = deque(maxlen=self.move_window)
-        self._results = deque(maxlen=self.result_window)
+        self._moves = deque(maxlen=self.move_window * MAX_RATING_BANDS)
+        self._results = deque(maxlen=self.result_window * MAX_RATING_BANDS)
         self._seen_game_keys = set()
         self._load()
 
@@ -90,7 +91,7 @@ class AdaptiveHumanStyleController:
             data = json.loads(self.state_path.read_text(encoding="utf-8"))
             if not isinstance(data, dict) or data.get("version") != self.VERSION:
                 return
-            for row in data.get("moves", [])[-self.move_window:]:
+            for row in data.get("moves", [])[-self.move_window * MAX_RATING_BANDS:]:
                 if isinstance(row, dict):
                     try:
                         cpl = float(row.get("cpl"))
@@ -101,7 +102,7 @@ class AdaptiveHumanStyleController:
                             })
                     except (TypeError, ValueError):
                         pass
-            for row in data.get("results", [])[-self.result_window:]:
+            for row in data.get("results", [])[-self.result_window * MAX_RATING_BANDS:]:
                 if isinstance(row, dict) and row.get("outcome") in {"win", "draw", "loss"} and row.get("game_key"):
                     item = {
                         "game_key": str(row["game_key"]),
@@ -170,14 +171,16 @@ class AdaptiveHumanStyleController:
         """Return rolling performance for the selected opponent rating band."""
         band = _rating_band(opponent_rating)
         with self._lock:
-            moves = [row for row in self._moves if row["rating_band"] == band]
-            if not moves and band == "unrated":
-                moves = list(self._moves)
+            moves = [
+                row for row in self._moves if row["rating_band"] == band
+            ][-self.move_window:]
             cpls = [float(row["cpl"]) for row in moves]
             avg_cpl = sum(cpls) / len(cpls) if cpls else None
             accuracy = internal_accuracy_from_cpl(avg_cpl)
 
-            results = [row for row in self._results if row["rating_band"] == band]
+            results = [
+                row for row in self._results if row["rating_band"] == band
+            ][-self.result_window:]
             count = len(results)
             wins = sum(row["outcome"] == "win" for row in results)
             draws = sum(row["outcome"] == "draw" for row in results)
