@@ -70,7 +70,7 @@ def _outcome(result, bot_color):
 
 
 class AdaptiveHumanStyleController:
-    """Adjust safe candidate diversity from rolling move quality and match score."""
+    """Keep one balanced bot near its 90-point CPL-derived move-quality target."""
 
     VERSION = 1
 
