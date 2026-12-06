@@ -30,6 +30,104 @@ def record_bot_game_result(result, bot_color, game_key, opponent_rating=None):
 def get_human_style_profile(opponent_rating=None):
     return _HUMAN_STYLE_CONTROLLER.profile(opponent_rating)
 
+
+BOT_DIFFICULTY_PRESETS = {
+    "beginner": {"max_rank": 14, "drop_multiplier": 2.20, "temperature_cp": 150.0, "drop_bias": 0.65},
+    "casual": {"max_rank": 14, "drop_multiplier": 1.60, "temperature_cp": 125.0, "drop_bias": 0.80},
+    "intermediate": {"max_rank": 14, "drop_multiplier": 1.00, "temperature_cp": 80.0, "drop_bias": 1.00},
+    "advanced": {"max_rank": 9, "drop_multiplier": 0.72, "temperature_cp": 60.0, "drop_bias": 1.35},
+    "expert": {"max_rank": 6, "drop_multiplier": 0.48, "temperature_cp": 40.0, "drop_bias": 1.80},
+    "master": {"max_rank": 4, "drop_multiplier": 0.30, "temperature_cp": 25.0, "drop_bias": 2.40},
+}
+BOT_DIFFICULTY_ALIASES = {
+    "easy": "beginner", "normal": "intermediate", "medium": "intermediate",
+    "hard": "advanced", "very_hard": "expert", "grandmaster": "master",
+}
+BOT_PERSONALITIES = {"balanced", "aggressive", "positional", "defensive", "tactical"}
+BOT_PERSONALITY_ALIASES = {
+    "attacking": "aggressive", "solid": "defensive", "strategic": "positional",
+}
+
+
+def get_bot_playing_profile(difficulty="intermediate", personality="balanced"):
+    """Normalize per-user AI difficulty/personality into a safe move-selection profile."""
+    difficulty_token = str(difficulty or "intermediate").strip().lower().replace("-", "_").replace(" ", "_")
+    difficulty_token = BOT_DIFFICULTY_ALIASES.get(difficulty_token, difficulty_token)
+    if difficulty_token not in BOT_DIFFICULTY_PRESETS:
+        difficulty_token = "intermediate"
+
+    personality_token = str(personality or "balanced").strip().lower().replace("-", "_").replace(" ", "_")
+    personality_token = BOT_PERSONALITY_ALIASES.get(personality_token, personality_token)
+    if personality_token not in BOT_PERSONALITIES:
+        personality_token = "balanced"
+
+    profile = dict(BOT_DIFFICULTY_PRESETS[difficulty_token])
+    profile.update({"difficulty": difficulty_token, "personality": personality_token})
+    return profile
+
+
+def _square_centrality(square):
+    return 7.0 - abs(chess.square_file(square) - 3.5) - abs(chess.square_rank(square) - 3.5)
+
+
+def _candidate_personality_weight(board, move, personality="balanced"):
+    """Small tie-break preference; engine evaluation and safety remain authoritative."""
+    style = str(personality or "balanced").strip().lower()
+    if style not in BOT_PERSONALITIES or move not in board.legal_moves:
+        return 1.0
+
+    piece = board.piece_at(move.from_square)
+    if piece is None:
+        return 1.0
+
+    score = 0.0
+    is_capture = board.is_capture(move)
+    is_check = board.gives_check(move)
+    victim = board.piece_at(move.to_square)
+    victim_value = 100 if board.is_en_passant(move) else (material_value(victim.piece_type) if victim else 0)
+
+    if style == "aggressive":
+        if is_check:
+            score += 28.0
+        if is_capture:
+            score += 8.0 + min(22.0, victim_value / 45.0)
+        if move.promotion is not None:
+            score += 35.0
+    elif style == "tactical":
+        if is_check:
+            score += 34.0
+        if is_capture:
+            score += 20.0 + min(18.0, victim_value / 55.0)
+        if move.promotion is not None:
+            score += 45.0
+    elif style == "positional":
+        score += (_square_centrality(move.to_square) - _square_centrality(move.from_square)) * 7.0
+        if board.is_castling(move):
+            score += 22.0
+        if (
+            len(board.move_stack) < 24
+            and piece.piece_type in (chess.KNIGHT, chess.BISHOP)
+            and chess.square_rank(move.from_square) in (0, 7)
+        ):
+            score += 10.0
+        if piece.piece_type == chess.PAWN and chess.square_file(move.to_square) in (3, 4):
+            score += 5.0
+    elif style == "defensive":
+        after = board.copy(stack=False)
+        after.push(move)
+        opponent_checks = 0
+        for reply in after.legal_moves:
+            if after.gives_check(reply):
+                opponent_checks += 1
+                if opponent_checks >= 4:
+                    break
+        score -= opponent_checks * 10.0
+        if is_capture:
+            score += min(12.0, victim_value / 80.0)
+
+    # Style is a tie-break only; it never overrides legality or engine scoring.
+    return max(0.55, min(1.55, 1.0 + score / 100.0))
+
 # Constants used by the extracted strategy/timing functions.
 ANALYSIS_TIME = 0.010
 ANALYSIS_DEPTH = 8
@@ -143,11 +241,19 @@ _thinking_clock_reserve_fraction = None
 _quick_only_clock_threshold = None
 
 
-def _near_equal_selection_pool(candidates, best_cp, rank_cap, variation_scale=1.0):
-    """Build a bounded fallback pool with controller-limited candidate diversity."""
+def _near_equal_selection_pool(
+    candidates, best_cp, rank_cap, variation_scale=1.0, max_drop_cp=None
+):
+    """Build a bounded fallback pool with controller/difficulty limits."""
     scale = max(0.65, min(1.35, float(variation_scale)))
-    base_drop_cap = NON_ADVANTAGE_SELECTION_MAX_DROP_CP if best_cp < HUMAN_ADVANTAGE_START_CP else 20
-    drop_cap = int(round(base_drop_cap * scale))
+    if max_drop_cp is None:
+        base_drop_cap = NON_ADVANTAGE_SELECTION_MAX_DROP_CP if best_cp < HUMAN_ADVANTAGE_START_CP else 20
+        drop_cap = int(round(base_drop_cap * scale))
+    else:
+        try:
+            drop_cap = int(round(max(10.0, min(220.0, float(max_drop_cp))) * scale))
+        except (TypeError, ValueError):
+            drop_cap = int(round(NON_ADVANTAGE_SELECTION_MAX_DROP_CP * scale))
     floor_cp = best_cp - drop_cap
     pool = [candidate for candidate in candidates if candidate["cp"] >= floor_cp and candidate["rank"] <= rank_cap]
     return pool, floor_cp, drop_cap
@@ -2518,7 +2624,9 @@ def choose_stockfish_move(
     engine=None,
     bot_color=None,
     low_clock_mode=False,
-    opponent_rating=None
+    opponent_rating=None,
+    bot_difficulty="intermediate",
+    bot_personality="balanced",
 ):
     # Reset the historical fuzzy state at a fresh match/new game.
     # This is retained from the fast-main-match-controls branch so a previous
@@ -2645,6 +2753,7 @@ def choose_stockfish_move(
 
     human_profile = get_human_style_profile(opponent_rating)
     variation_scale = float(human_profile.get("variation_scale", 1.0))
+    playing_profile = get_bot_playing_profile(bot_difficulty, bot_personality)
 
     best = candidates[0]
     best_cp = best["cp"]
@@ -3288,6 +3397,20 @@ def choose_stockfish_move(
         # Once ahead, keep human-like variation inside a tight evaluation
         # band. The old 70cp extra drop could turn a winning position into
         # equality for the sake of rank shuffling.
+        if not advantage_mode:
+            # Difficulty widens/narrows the ordinary candidate window.
+            # The winning-position guard below still protects a proven edge.
+            base_allowed_drop = max(0, best_cp - selection_floor_cp)
+            level_allowed_drop = int(round(
+                base_allowed_drop
+                * float(playing_profile["drop_multiplier"])
+                * variation_scale
+            ))
+            selection_floor_cp = max(
+                5,
+                best_cp - min(220, max(10, level_allowed_drop)),
+            )
+
         if winning_guard:
             winning_drop_floor = max(
                 5,
@@ -3304,10 +3427,10 @@ def choose_stockfish_move(
             else HUMAN_WINNING_GUARD_RANK_CAP
         )
 
-        effective_rank_cap = (
-            min(adaptive_max_rank, winning_rank_cap)
-            if winning_guard
-            else adaptive_max_rank
+        effective_rank_cap = min(
+            adaptive_max_rank,
+            int(playing_profile["max_rank"]),
+            winning_rank_cap if winning_guard else adaptive_max_rank,
         )
 
         safe = [
@@ -3362,40 +3485,10 @@ def choose_stockfish_move(
         )
         roll = random.random()
 
-        if roll < 0.45:
-            target_drop = random.uniform(
-                0.00,
-                max_drop * 0.35
-            )
-
-        elif roll < 0.78:
-            target_drop = random.uniform(
-                max_drop * 0.35,
-                max_drop * 0.70
-            )
-
-        elif roll < 0.95:
-            target_drop = random.uniform(
-                max_drop * 0.70,
-                max_drop * 0.90
-            )
-
-        else:
-            target_drop = random.uniform(
-                max_drop * 0.90,
-                max_drop
-            )
-
-        desired_cp = max(
-            floor_cp,
-            int(
-                best_cp
-                * (
-                    1.0
-                    - target_drop
-                )
-            )
-        )
+        allowed_drop_cp = max(0, best_cp - selection_floor_cp)
+        drop_roll = random.random() ** float(playing_profile["drop_bias"])
+        target_drop_cp = int(round(allowed_drop_cp * drop_roll))
+        desired_cp = max(selection_floor_cp, best_cp - target_drop_cp)
 
         if advantage_mode:
             if advantage_maintain:
@@ -3605,7 +3698,7 @@ def choose_stockfish_move(
                 / (
                     1.0
                     + distance / (
-                        HUMAN_SELECTION_DISTANCE_CP
+                        float(playing_profile["temperature_cp"])
                         * (
                             1.35
                             if advantage_mode
@@ -3620,6 +3713,9 @@ def choose_stockfish_move(
                     candidate["rank"],
                     0.45
                 )
+            )
+            weight *= _candidate_personality_weight(
+                board, candidate["move"], playing_profile["personality"]
             )
 
             weighted.append(
@@ -3684,7 +3780,9 @@ def choose_stockfish_move(
                     f"BOT_ACC={human_profile['accuracy'] if human_profile['accuracy'] is not None else 'warmup'} "
                     f"MATCH={human_profile['match_score'] if human_profile['match_score'] is not None else 'warmup'} "
                     f"VAR={variation_scale:.2f} "
-                    f"RANK1_STREAK_LIMITED={'yes' if rank1_streak_limited else 'no'}"
+                    f"RANK1_STREAK_LIMITED={'yes' if rank1_streak_limited else 'no'} "
+                    f"DIFFICULTY={playing_profile['difficulty']} "
+                    f"STYLE={playing_profile['personality']}"
                 ),
                 "rank1_streak_limited": rank1_streak_limited,
             }
@@ -3693,8 +3791,19 @@ def choose_stockfish_move(
     # The old fixed 20cp floor routinely excluded every line below #2.
     # Reuse the existing bounded recovery pool so normal/equal positions may
     # consider up to 70cp lower lines, while still respecting the adaptive rank cap.
+    near_equal_rank_cap = min(
+        adaptive_max_rank, int(playing_profile["max_rank"])
+    )
+    configured_near_equal_drop = (
+        NON_ADVANTAGE_SELECTION_MAX_DROP_CP
+        * float(playing_profile["drop_multiplier"])
+    )
     safe, near_equal_floor, near_equal_drop_cap = _near_equal_selection_pool(
-        candidates, best_cp, adaptive_max_rank, variation_scale=variation_scale
+        candidates,
+        best_cp,
+        near_equal_rank_cap,
+        variation_scale=variation_scale,
+        max_drop_cp=configured_near_equal_drop,
     )
 
     if not safe:
@@ -3757,6 +3866,8 @@ def choose_stockfish_move(
                 rank_weights.get(
                     candidate["rank"],
                     0.3
+                ) * _candidate_personality_weight(
+                    board, candidate["move"], playing_profile["personality"]
                 )
             )
         )
@@ -3798,7 +3909,9 @@ def choose_stockfish_move(
                 f"SELECTED="
                 f"{selected['cp']/100:+.2f} "
                 f"RANK=#"
-                f"{selected['rank'] + 1}"
+                f"{selected['rank'] + 1} "
+                f"DIFFICULTY={playing_profile['difficulty']} "
+                f"STYLE={playing_profile['personality']}"
             )
         }
     )
