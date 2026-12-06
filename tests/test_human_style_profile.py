@@ -36,7 +36,7 @@ class AdaptiveHumanStyleControllerTests(unittest.TestCase):
             profile = self.controller.record_game_result("1-0", "white", f"g{index}", 1800)
         self.assertEqual(profile["wins"], 5)
         self.assertEqual(profile["match_score"], 1.0)
-        self.assertGreater(profile["variation_scale"], 1.0)
+        self.assertEqual(profile["variation_scale"], 1.0)
         self.assertEqual(self.controller.profile(2200)["match_samples"], 0)
 
     def test_black_side_loss_and_draw(self):
@@ -84,11 +84,25 @@ class AdaptiveHumanStyleControllerTests(unittest.TestCase):
         self.assertEqual(lower["wins"], 5)
         self.assertEqual(higher["losses"], 5)
 
-    def test_unrated_opponent_does_not_borrow_rated_samples(self):
+    def test_global_balanced_quality_uses_samples_from_all_opponents(self):
+        for _ in range(3):
+            self.controller.record_move(40, 1800)
+        for _ in range(2):
+            self.controller.record_move(40, 2600)
+
+        profile = self.controller.profile()
+        self.assertEqual(profile["rating_band"], "all-opponents")
+        self.assertEqual(profile["accuracy"], 90.0)
+        self.assertEqual(profile["move_samples"], 5)
+        self.assertEqual(profile["accuracy_target"], 90.0)
+        self.assertEqual(profile["variation_scale"], 1.0)
+
+    def test_move_quality_target_band_is_88_to_92(self):
         for _ in range(5):
-            self.controller.record_move(0, 1800)
-        self.assertIsNone(self.controller.profile()["accuracy"])
-        self.assertEqual(self.controller.profile()["move_samples"], 0)
+            profile = self.controller.record_move(40, None)
+        self.assertEqual(profile["accuracy"], 90.0)
+        self.assertEqual(profile["accuracy_band"], [88.0, 92.0])
+        self.assertEqual(profile["state"], "bot-quality-on-target")
 
 
 if __name__ == "__main__":
