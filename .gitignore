@@ -16,3 +16,5 @@ tracker_settings.txt
 # Runtime-only ChessKida rolling performance metrics
 chesskida_adaptive_profile.json
 chesskida_adaptive_profile.json.tmp
+chesskida_preference_model.json
+chesskida_preference_model.json.tmp
