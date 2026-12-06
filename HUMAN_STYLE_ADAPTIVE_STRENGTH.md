@@ -24,7 +24,7 @@ opponent's recent play becomes more precise. The controller does not prescribe
 wins, losses, or blunders.
 
 ## Selection safeguards
-- The engine selector applies the two-consecutive-rank-one guard to its final
+- The engine selector applies the one-consecutive-rank-one guard to its final
   safe candidate pool. Forced mate, safe capture and promotion branches keep
   priority over rank diversity.
 - Opening-book weight rank is separate from Stockfish MultiPV rank. After two
