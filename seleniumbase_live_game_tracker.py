@@ -3363,11 +3363,24 @@ def _candidate_safe_across_outcomes(
     return True, (worst_eval if worst_eval != 100000 else None), "all-replies-safe"
 
 
+def _validated_premove_bot_turn(bot_color: str):
+    """Return the chess side only for an explicitly confirmed bot color."""
+    if chess is None:
+        return None
+    if bot_color == "white":
+        return chess.WHITE
+    if bot_color == "black":
+        return chess.BLACK
+    return None
+
+
 def choose_middle_game_premove(
     engine, board, strategy_module, bot_color: str, args,
 ) -> tuple[object | None, object | None, str]:
     """Premove only for robust recaptures or one move safe after every legal reply."""
-    bot_turn = chess.WHITE if bot_color == "white" else chess.BLACK
+    bot_turn = _validated_premove_bot_turn(bot_color)
+    if bot_turn is None:
+        return None, None, "bot-side-unverified"
     if board.turn == bot_turn:
         return None, None, "bot-turn-already-active"
 
@@ -3569,7 +3582,9 @@ def choose_low_clock_conversion_premove(
     if chess is None or engine is None or strategy_module is None or board is None:
         return None, None, "low-clock-prerequisites-unavailable"
 
-    bot_turn = chess.WHITE if bot_color == "white" else chess.BLACK
+    bot_turn = _validated_premove_bot_turn(bot_color)
+    if bot_turn is None:
+        return None, None, "bot-side-unverified"
     if board.turn == bot_turn or board.is_game_over(claim_draw=True):
         return None, None, "not-opponent-turn-or-game-over"
 
@@ -3697,6 +3712,7 @@ def choose_low_clock_conversion_premove(
         # Cap extra one-move checks so a low-clock decision cannot turn into a
         # long search. A move is accepted only if it stays winning enough.
         checked = set()
+        safe_tactics = []
         for _kind, _value, move in tactical[:6]:
             if not _premove_candidate_is_safe(strategy_module, hypothetical, move):
                 continue
@@ -3721,14 +3737,23 @@ def choose_low_clock_conversion_premove(
                 "promotion" if move.promotion is not None
                 else ("capture" if hypothetical.is_capture(move) else "check")
             )
+            safe_tactics.append((move, selected_eval, tactical_type))
+
+        if len(safe_tactics) < 2:
             return (
-                move,
+                None,
                 predicted_reply,
-                f"low-clock-{tactical_type}-priority | eval={selected_eval / 100:+.2f} "
-                f"| opponent-movable={opponent_movable_pieces}",
+                f"low-clock-insufficient-safe-tactical-pool={len(safe_tactics)}",
             )
 
-        return None, predicted_reply, "no-low-clock-tactic-passed-evaluation-guard"
+        selected_move, selected_eval, tactical_type = safe_tactics[0]
+        return (
+            selected_move,
+            predicted_reply,
+            f"low-clock-{tactical_type}-priority | eval={selected_eval / 100:+.2f} "
+            f"| safe-tactical-pool={len(safe_tactics)} "
+            f"| opponent-movable={opponent_movable_pieces}",
+        )
     except (chess.engine.EngineError, ValueError, RuntimeError, TypeError):
         return None, None, "low-clock-premove-analysis-failed"
 
@@ -3751,7 +3776,9 @@ def choose_low_clock_likely_reply_premove(
     ):
         return None, None, "low-clock-fallback-safety-check-unavailable"
 
-    bot_turn = chess.WHITE if bot_color == "white" else chess.BLACK
+    bot_turn = _validated_premove_bot_turn(bot_color)
+    if bot_turn is None:
+        return None, None, "bot-side-unverified"
     if board.turn == bot_turn or board.is_game_over(claim_draw=True):
         return None, None, "low-clock-fallback-not-opponent-turn-or-game-over"
 
@@ -3833,6 +3860,12 @@ def choose_low_clock_likely_reply_premove(
             guarded_candidates.append((move, info, selected_eval))
         if not guarded_candidates:
             return None, predicted_reply, "low-clock-candidates-failed-material-or-evaluation-guards"
+        if len(guarded_candidates) < 2:
+            return (
+                None,
+                predicted_reply,
+                f"low-clock-insufficient-safe-candidate-pool={len(guarded_candidates)}",
+            )
 
         selected, selected_info, selected_eval = guarded_candidates[0]
         reply_san = board.san(predicted_reply)
@@ -3859,7 +3892,9 @@ def _premove_mate_distance_for_bot(info, bot_color: str) -> int | None:
     if score is None:
         return None
     try:
-        bot_turn = chess.WHITE if bot_color == "white" else chess.BLACK
+        bot_turn = _validated_premove_bot_turn(bot_color)
+        if bot_turn is None:
+            return None
         if hasattr(score, "pov"):
             score = score.pov(bot_turn)
         mate_distance = score.mate() if hasattr(score, "mate") else None
@@ -3880,7 +3915,9 @@ def choose_mate_phase_premove(
     if chess is None or engine is None or board is None:
         return None, None, "mate-premove-prerequisites-unavailable"
 
-    bot_turn = chess.WHITE if bot_color == "white" else chess.BLACK
+    bot_turn = _validated_premove_bot_turn(bot_color)
+    if bot_turn is None:
+        return None, None, "bot-side-unverified"
     if board.turn == bot_turn or board.is_game_over(claim_draw=True):
         return None, None, "mate-premove-not-opponent-turn-or-game-over"
 
@@ -4001,7 +4038,9 @@ def choose_promotion_threat_response_premove(
     """Queue only a guarded response to an immediate opponent pawn promotion."""
     if chess is None or engine is None or board is None or strategy_module is None:
         return None, None, "promotion-response-prerequisites-unavailable"
-    bot_turn = chess.WHITE if bot_color == "white" else chess.BLACK
+    bot_turn = _validated_premove_bot_turn(bot_color)
+    if bot_turn is None:
+        return None, None, "bot-side-unverified"
     if board.turn == bot_turn or board.is_game_over(claim_draw=True):
         return None, None, "promotion-response-not-opponent-turn-or-game-over"
 
@@ -4137,10 +4176,12 @@ def choose_premove_candidate(
     """Choose a premove using existing policies, bounded by an analysis deadline."""
     if chess is None or engine is None or strategy_module is None or board is None:
         return None, None, "premove-prerequisites-unavailable"
+    bot_turn = _validated_premove_bot_turn(bot_color)
+    if bot_turn is None:
+        return None, None, "bot-side-unverified"
     if board.is_game_over(claim_draw=True):
         return None, None, "game-over"
 
-    bot_turn = chess.WHITE if bot_color == "white" else chess.BLACK
     if board.turn == bot_turn:
         return None, None, "bot-turn-already-active"
 
@@ -4344,6 +4385,12 @@ def choose_premove_candidate(
             return None, predicted_reply, "premove-analysis-deadline-exceeded"
         if not safe_candidates:
             return None, predicted_reply, f"{phase}-no-candidate-passed-evaluation-guard"
+        if len(safe_candidates) < 2:
+            return (
+                None,
+                predicted_reply,
+                f"{phase}-insufficient-safe-candidate-pool={len(safe_candidates)}",
+            )
 
         # Each item passed legality, hanging-piece, and evaluation guards.
         # Weighted random choice avoids always queuing the first MultiPV line.
@@ -6119,6 +6166,19 @@ def main() -> int:
                                             settings_window.pump()
                                         if not args.auto_play or not args.premove_enabled:
                                             premove_submit = {"ok": False, "reason": "bot-or-extra-premove-disabled-in-settings"}
+                                        elif (
+                                            active_bot_color not in {"white", "black"}
+                                            or color_conflict
+                                            or turn_conflict
+                                            or side_matches_bot
+                                            or engine_board.turn == (
+                                                chess.WHITE if active_bot_color == "white" else chess.BLACK
+                                            )
+                                        ):
+                                            premove_submit = {
+                                                "ok": False,
+                                                "reason": "bot-side-or-turn-no-longer-safe-before-submit",
+                                            }
                                         elif args.move_input == "cursor" and low_clock_premove_mode:
                                             # Prefer the configured site's queue API for every premove,
                                             # including promotion choices such as e7e8q. Use cursor fallback
