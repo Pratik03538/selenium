@@ -24,93 +24,31 @@ class OpponentMoveQualityTests(unittest.TestCase):
         self.assertIsNone(strategy.opponent_move_centipawn_loss(100, "unknown"))
 
 
-class BotPlayingProfileTests(unittest.TestCase):
-    def setUp(self):
-        strategy.reset_rank_selection_history()
+class BalancedOpponentAdaptationTests(unittest.TestCase):
+    def test_single_balanced_profile_targets_90_during_warmup(self):
+        profile = strategy.adaptive_accuracy_profile(None, 0)
+        self.assertEqual(profile["target_accuracy"], 90.0)
+        self.assertEqual(profile["state"], "WARMUP 0/5")
 
-    def tearDown(self):
-        strategy.reset_rank_selection_history()
+    def test_candidate_window_tightens_as_opponent_quality_rises(self):
+        inaccurate = strategy.adaptive_accuracy_profile(55.0, 8)
+        steady = strategy.adaptive_accuracy_profile(82.0, 8)
+        precise = strategy.adaptive_accuracy_profile(96.0, 8)
 
-    def test_difficulty_and_personality_aliases_are_normalized(self):
-        profile = strategy.get_bot_playing_profile("easy", "attacking")
-        self.assertEqual(profile["difficulty"], "beginner")
-        self.assertEqual(profile["personality"], "aggressive")
-
-        profile = strategy.get_bot_playing_profile("very hard", "solid")
-        self.assertEqual(profile["difficulty"], "expert")
-        self.assertEqual(profile["personality"], "defensive")
-
-    def test_invalid_profile_values_fall_back_to_balanced_intermediate(self):
-        profile = strategy.get_bot_playing_profile("unknown-level", "unknown-style")
-        self.assertEqual(profile["difficulty"], "intermediate")
-        self.assertEqual(profile["personality"], "balanced")
-
-    def test_beginner_allows_a_wider_near_equal_candidate_window_than_expert(self):
-        board = chess.Board()
-        board.push_san("e4")
-        board.push_san("e5")
-        moves = [
-            chess.Move.from_uci("g1f3"),
-            chess.Move.from_uci("d2d4"),
-            chess.Move.from_uci("f1c4"),
-            chess.Move.from_uci("b1c3"),
-        ]
-        scores = [-500, -560, -580, -650]
-        infos = [
-            {
-                "pv": [move],
-                "score": chess.engine.PovScore(chess.engine.Cp(cp), board.turn),
-            }
-            for move, cp in zip(moves, scores)
-        ]
-
-        with patch.object(strategy.random, "random", return_value=1.0):
-            with patch.object(strategy.random, "uniform", return_value=10000.0):
-                beginner_move, _info, beginner_meta = strategy.choose_stockfish_move(
-                    board, infos, bot_color=board.turn,
-                    bot_difficulty="beginner",
-                )
-        strategy.reset_rank_selection_history()
-        with patch.object(strategy.random, "random", return_value=1.0):
-            with patch.object(strategy.random, "uniform", return_value=10000.0):
-                expert_move, _info, expert_meta = strategy.choose_stockfish_move(
-                    board, infos, bot_color=board.turn,
-                    bot_difficulty="expert",
-                )
-
-        self.assertIn(beginner_move, moves)
-        self.assertGreater(beginner_meta["rank"], expert_meta["rank"])
-        self.assertEqual(expert_move, moves[0])
-        self.assertEqual(expert_meta["rank"], 0)
-
-    def test_aggressive_style_prefers_a_check_over_a_quiet_rook_move(self):
-        board = chess.Board("7k/8/8/8/8/8/8/R5K1 w - - 0 1")
-        checking_move = chess.Move.from_uci("a1a8")
-        quiet_move = chess.Move.from_uci("a1a2")
-        self.assertTrue(board.gives_check(checking_move))
-
-        aggressive_check = strategy._candidate_personality_weight(
-            board, checking_move, "aggressive"
+        self.assertEqual(
+            {inaccurate["target_accuracy"], steady["target_accuracy"], precise["target_accuracy"]},
+            {90.0},
         )
-        aggressive_quiet = strategy._candidate_personality_weight(
-            board, quiet_move, "aggressive"
-        )
-        balanced_check = strategy._candidate_personality_weight(
-            board, checking_move, "balanced"
-        )
+        self.assertGreater(inaccurate["max_eval_drop"], steady["max_eval_drop"])
+        self.assertGreater(steady["max_eval_drop"], precise["max_eval_drop"])
+        self.assertEqual(inaccurate["state"], "OPPONENT-INACCURATE")
+        self.assertEqual(precise["state"], "OPPONENT-VERY-PRECISE")
 
-        self.assertGreater(aggressive_check, aggressive_quiet)
-        self.assertEqual(balanced_check, 1.0)
-
-    def test_positional_style_rewards_central_development(self):
-        board = chess.Board()
-        central = chess.Move.from_uci("b1c3")
-        edge = chess.Move.from_uci("b1a3")
-
-        self.assertGreater(
-            strategy._candidate_personality_weight(board, central, "positional"),
-            strategy._candidate_personality_weight(board, edge, "positional"),
-        )
+    def test_opponent_warmup_does_not_overreact_to_too_few_samples(self):
+        profile = strategy.adaptive_accuracy_profile(99.0, 2)
+        self.assertEqual(profile["target_accuracy"], 90.0)
+        self.assertEqual(profile["state"], "WARMUP 2/5")
+        self.assertEqual(profile["max_eval_drop"], 0.08)
 
 
 class NearEqualRecoveryPoolTests(unittest.TestCase):
