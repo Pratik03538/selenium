@@ -111,3 +111,18 @@ chesskida_adaptive_profile.json. The file is in .gitignore.
 The existing blocked_platforms.txt entries and public-competitive-host autoplay
 guard remain unchanged. Use only offline or explicitly authorized private
 training environments.
+
+
+## Rank-balance revision
+
+The current selection layer keeps Stockfish legality, tactical priorities, and
+bounded centipawn-loss filters authoritative. Within the remaining safe
+candidate pool, it applies a rolling 12-selection usage balance targeting
+approximately 16% rank #1, 24% rank #2, 24% rank #3, 22% rank #4, and 14%
+rank #5 when those ranks are available. These are soft targets, not guarantees:
+the selector will not choose a rank that fails the engine-quality or material
+safety gates. Rank #1 is limited to one consecutive ordinary/book selection
+when a safe alternative exists. Opening-book weights are compressed with a
+0.70 power so the highest-weight record does not dominate as strongly. Existing
+version-1 local learner state is migrated while preserving its feedback sample
+count.
