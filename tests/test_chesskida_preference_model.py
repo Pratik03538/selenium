@@ -10,7 +10,7 @@ class OnlinePreferenceModelTests(unittest.TestCase):
     def test_engine_loss_dominates_small_rank_preference(self):
         with tempfile.TemporaryDirectory() as directory:
             model = OnlinePreferenceModel(path=Path(directory) / "preference.json")
-                best = model.score({"engine_loss_pawns": 0.0})
+            best = model.score({"engine_loss_pawns": 0.0})
             lower_quality = model.score({
                 "engine_loss_pawns": 0.25,
                 "rank_two_three": 1.0,
