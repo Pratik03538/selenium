@@ -118,12 +118,14 @@ HUMAN_SELECTION_TOP12_MAX_CHANCE = 0.10
 NON_ADVANTAGE_TOP12_MAX_CHANCE = 0.05
 # Avoid recently used MultiPV ranks when other safe choices exist.
 RANK_DIVERSITY_WINDOW = 4
+RANK_USAGE_WINDOW = 12
+RANK_USAGE_TARGET_SHARE = {0: 0.16, 1: 0.24, 2: 0.24, 3: 0.22, 4: 0.14}
 MATE_CLEANUP_MAX_REMAINING_PIECES = 1
 MATE_CLEANUP_MIN_VALUE = 1
 MIN_POSITIVE_CP = 5
 # Controlled eval tolerance for non-winning positions.
 NON_ADVANTAGE_SELECTION_MAX_DROP_CP = 70
-MAX_CONSECUTIVE_RANK1_SELECTIONS = 2
+MAX_CONSECUTIVE_RANK1_SELECTIONS = 1
 OPPONENT_ACCURACY_WINDOW = 12
 OPPONENT_MIN_SAMPLES = 5
 ADAPTIVE_MIN_TARGET = 80.0
@@ -154,6 +156,7 @@ _thinking_move_cooldown_remaining = 0
 _mate_pause_used = False
 _rank1_selection_streak = 0
 _recent_selected_ranks = []
+_rank_selection_history = []
 _thinking_warmup_moves = None
 _book_fast_move_limit = None
 _thinking_clock_reserve_fraction = None
@@ -220,6 +223,32 @@ def _diversify_rank_pool(candidates, recent_ranks=None, window=RANK_DIVERSITY_WI
         return alternatives, [last_rank]
     return pool, []
 
+
+def _rank_usage_balance_bonus(rank, history=None):
+    """Reward under-used safe MultiPV ranks without overriding engine safety."""
+    try:
+        rank = int(rank)
+    except (TypeError, ValueError):
+        return 0.0
+    if rank not in RANK_USAGE_TARGET_SHARE:
+        return 0.0
+
+    source = _rank_selection_history if history is None else history
+    try:
+        recent = [
+            int(item) for item in list(source)[-RANK_USAGE_WINDOW:]
+            if int(item) in RANK_USAGE_TARGET_SHARE
+        ]
+    except (TypeError, ValueError):
+        recent = []
+    if not recent:
+        return 0.0
+
+    observed_share = recent.count(rank) / float(len(recent))
+    target_share = RANK_USAGE_TARGET_SHARE[rank]
+    confidence = min(1.0, len(recent) / 6.0)
+    bonus = (target_share - observed_share) * 2.5 * confidence
+    return max(-0.85, min(0.85, bonus))
 
 
 def _candidate_preference_features(board, candidate, best_cp):
@@ -338,10 +367,13 @@ def _select_with_preference_model(board, candidates, best_cp, best_candidate=Non
     }
     scores = [
         _PREFERENCE_MODEL.score(feature_by_rank[int(candidate["rank"])])
+        + _rank_usage_balance_bonus(candidate["rank"])
         for candidate in pool
     ]
     top_score = max(scores)
-    temperature = 0.34
+    # A warmer softmax lets several engine-approved, near-equal moves remain
+    # genuinely selectable instead of collapsing to the current top line.
+    temperature = 0.72
     weights = [
         max(0.001, min(1000.0, math.exp(
             max(-20.0, min(0.0, (score - top_score) / temperature))
@@ -367,7 +399,7 @@ def _select_with_preference_model(board, candidates, best_cp, best_candidate=Non
     )
 
 def _record_rank_selection(rank):
-    global _rank1_selection_streak, _recent_selected_ranks
+    global _rank1_selection_streak, _recent_selected_ranks, _rank_selection_history
     try:
         rank = int(rank)
     except (TypeError, ValueError):
@@ -377,6 +409,8 @@ def _record_rank_selection(rank):
     _rank1_selection_streak = _rank1_selection_streak + 1 if rank == 0 else 0
     _recent_selected_ranks.append(rank)
     del _recent_selected_ranks[:-RANK_DIVERSITY_WINDOW]
+    _rank_selection_history.append(rank)
+    del _rank_selection_history[:-RANK_USAGE_WINDOW]
 
 
 def record_external_rank_selection(rank):
@@ -393,9 +427,10 @@ def record_external_rank_selection(rank):
 
 def reset_rank_selection_history():
     """Reset rank-diversity state at a confirmed new-game boundary."""
-    global _rank1_selection_streak, _recent_selected_ranks
+    global _rank1_selection_streak, _recent_selected_ranks, _rank_selection_history
     _rank1_selection_streak = 0
     _recent_selected_ranks = []
+    _rank_selection_history = []
 
 
 def score_to_cp(score):
@@ -2693,10 +2728,12 @@ def choose_stockfish_move(
     global _mate_progress_hold_limit
     global _rank1_selection_streak
     global _recent_selected_ranks
+    global _rank_selection_history
 
     if len(board.move_stack) <= 1:
         _rank1_selection_streak = 0
         _recent_selected_ranks = []
+        _rank_selection_history = []
         _advantage_target_cp = None
         _advantage_hold_moves = 0
         _advantage_hold_limit = random.randint(
