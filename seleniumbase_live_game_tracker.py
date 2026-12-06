@@ -5771,9 +5771,14 @@ def main() -> int:
                                                                 and rolling_opponent_quality is not None
                                                                 and rolling_opponent_quality >= 85.0
                                                             )
+                                                            rolling_quality_text = (
+                                                                f"{rolling_opponent_quality:.1f}"
+                                                                if rolling_opponent_quality is not None
+                                                                else "warmup"
+                                                            )
                                                             print(
                                                                 f"[OPPONENT QUALITY] move={move_quality:.1f}/100 "
-                                                                f"| rolling={rolling_opponent_quality:.1f if rolling_opponent_quality is not None else 'warmup'} "
+                                                                f"| rolling={rolling_quality_text} "
                                                                 f"| samples={rolling_opponent_samples} "
                                                                 f"| pressure={'yes' if opponent_pressure else 'no'}.",
                                                                 flush=True,
