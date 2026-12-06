@@ -270,6 +270,37 @@ class LearnedPreferenceCandidateTests(unittest.TestCase):
         self.assertEqual([item["rank"] for item in pool], [1, 2])
 
 
+    def test_winning_position_caps_rank_one_streak_when_close_alternatives_exist(self):
+        board = chess.Board()
+        board.push_san("e4")
+        board.push_san("e5")
+        moves = [
+            chess.Move.from_uci("g1f3"),
+            chess.Move.from_uci("d2d4"),
+            chess.Move.from_uci("f1c4"),
+            chess.Move.from_uci("b1c3"),
+        ]
+        scores = [200, 190, 185, 180]
+        infos = [
+            {
+                "pv": [move],
+                "score": chess.engine.PovScore(chess.engine.Cp(score), board.turn),
+            }
+            for move, score in zip(moves, scores)
+        ]
+        strategy.reset_rank_selection_history()
+        strategy._rank1_selection_streak = 2
+
+        selected, _info, meta = strategy.choose_stockfish_move(
+            board, infos, bot_color=board.turn
+        )
+
+        self.assertIn(selected, moves)
+        self.assertNotEqual(meta["rank"], 0)
+        self.assertTrue(meta["rank1_streak_limited"])
+        self.assertLessEqual(meta["current_cp"] - meta["selected_cp"], 35)
+
+
 class MaterialSafetyAndPriorityTests(unittest.TestCase):
     def test_detects_a_move_that_uncovers_a_free_rook(self):
         # The knight is not itself hanging after e2-c1, but vacating e2 opens
