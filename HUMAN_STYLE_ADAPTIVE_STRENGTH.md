@@ -11,17 +11,17 @@ feature.
   most recent 20 results in an opponent rating band.
 - Rating bands are 200 points wide. Missing ratings are stored as unrated.
 
-The 70–93 interval is a rolling objective, not a per-game guarantee. The bot must
-not sacrifice a forced mate, tactical defence, a free major piece, or legality
-merely to force a target score.
+The 88–92 interval is the current rolling internal quality band, not a per-game
+guarantee. The bot must not sacrifice a forced mate, tactical defence, a free
+major piece, or legality merely to force a target score.
 
 ## Feedback
-After five analysed non-book moves, accuracy above 93 widens safe candidate
-selection; below 70 narrows it; inside the interval preserves the current spread.
-After five results in the opponent band, match score above 65% widens safe
-variation modestly; below 45% narrows it; otherwise match strength stays stable.
-The combined variation scale is clamped to 0.65–1.35. It does not prescribe wins,
-losses, or blunders.
+After five analysed post-move samples, quality below 88 narrows selection toward
+the best safe continuations; quality above 92 permits a modest widening among
+safe alternatives; 88–92 preserves the balanced default. Opponent move quality
+uses a weighted rolling window and tightens the evaluation window as the
+opponent's recent play becomes more precise. The controller does not prescribe
+wins, losses, or blunders.
 
 ## Selection safeguards
 - The engine selector applies the two-consecutive-rank-one guard to its final
@@ -33,6 +33,36 @@ losses, or blunders.
 - Engine and opening-book rank histories reset at a detected new game.
 - The rank-one streak is shared across engine and book choices, but source
   rank histories remain separate.
+
+## Online ML preference ranking
+
+Ordinary engine candidates are re-ranked by a small local online pairwise model.
+This is intentionally not a generative-LLM move generator: Stockfish supplies
+legal candidates and remains authoritative for engine evaluation, tactics,
+forced mate, capture safety and promotion. The ML layer cannot create a move or
+override those tactical branches.
+
+The preference pool is bounded to the top five MultiPV candidates. In clearly
+winning positions the normal alternative window is at most 35cp; other positive
+positions use at most 50cp; near-equal/losing positions use at most 60cp. Strong
+winning guards can tighten the rank cap further. Deep candidates such as #15
+are not routine style options.
+
+The model uses engine loss, rank #2/#3 preference, recently reused ranks,
+same-piece repeats, repeated moves, minor-piece development, castling,
+centralization and tactical move flags. After two consecutive ordinary #1
+choices, #1 is removed from the pool when a safe alternative remains. Forced
+mate, forced defence, safe captures, promotions and low-clock emergency moves
+remain exempt.
+
+After a completed move, its post-move CPL is compared with the best engine line.
+A bounded online pairwise update adjusts only the style-preference weights;
+engine-loss and tactical-priority weights are fixed. Learned weights and sample
+count persist in `chesskida_preference_model.json`, which is ignored by Git.
+Initial weights are conservative defaults, not a pretrained chess dataset:
+the model improves from the private training games that actually produce
+comparable post-move analysis. This is a preference learner, not proof of human
+play or a guarantee of a particular accuracy percentage.
 
 ## Results and ratings
 Visible result labels are normalized to PGN scores. Checkmate, stalemate and
