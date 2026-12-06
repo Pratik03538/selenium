@@ -169,23 +169,35 @@ class RankDiversityTests(unittest.TestCase):
         strategy._record_rank_selection(0)
         self.assertEqual(strategy._rank1_selection_streak, 1)
 
-    def test_usage_balance_rewards_underrepresented_second_and_fourth_ranks(self):
-        overused_best_history = [0] * 8
+    def test_usage_balance_covers_all_fifteen_ranks(self):
+        overused_best_history = [0] * 10
+        all_ranks = list(range(15))
         best_bonus = strategy._rank_usage_balance_bonus(
-            0, overused_best_history
+            0, overused_best_history, available_ranks=all_ranks
         )
-        second_bonus = strategy._rank_usage_balance_bonus(
-            1, overused_best_history
+        rank_six_bonus = strategy._rank_usage_balance_bonus(
+            5, overused_best_history, available_ranks=all_ranks
         )
-        fourth_bonus = strategy._rank_usage_balance_bonus(
-            3, overused_best_history
+        rank_fifteen_bonus = strategy._rank_usage_balance_bonus(
+            14, overused_best_history, available_ranks=all_ranks
         )
 
         self.assertLess(best_bonus, 0.0)
-        self.assertGreater(second_bonus, 0.0)
-        self.assertGreater(fourth_bonus, 0.0)
-        self.assertGreater(second_bonus, best_bonus)
-        self.assertGreater(fourth_bonus, best_bonus)
+        self.assertGreater(rank_six_bonus, 0.0)
+        self.assertGreater(rank_fifteen_bonus, 0.0)
+        self.assertGreater(rank_fifteen_bonus, best_bonus)
+
+    def test_usage_targets_renormalize_when_only_some_ranks_are_safe(self):
+        history = [0, 0, 1, 2, 3, 4]
+        safe_ranks = [0, 2, 4]
+        bonuses = [
+            strategy._rank_usage_balance_bonus(
+                rank, history, available_ranks=safe_ranks
+            )
+            for rank in safe_ranks
+        ]
+        self.assertEqual(len(bonuses), 3)
+        self.assertTrue(all(abs(value) <= 0.85 for value in bonuses))
 
 
 class LosingPositionIntegrationTests(unittest.TestCase):
@@ -251,24 +263,25 @@ class LearnedPreferenceCandidateTests(unittest.TestCase):
     def setUp(self):
         strategy.reset_rank_selection_history()
 
-    def test_adaptive_profile_uses_top_five_engine_candidates(self):
+    def test_adaptive_profile_exposes_all_fifteen_engine_candidates(self):
         profile = strategy.adaptive_accuracy_profile(90.0, 12)
-        self.assertEqual(profile["max_rank"], 4)
+        self.assertEqual(profile["max_rank"], 14)
+        self.assertEqual(strategy.TRAINING_MULTI_PV, 15)
 
-    def test_preference_pool_caps_rank_and_centipawn_drop(self):
-        board = chess.Board("4k3/8/8/8/8/8/4N3/4K3 w - - 0 1")
-        moves = list(board.legal_moves)[:6]
-        scores = [100, 90, 80, 70, 55, 54]
+    def test_preference_pool_can_include_safe_ranks_through_fifteen(self):
+        board = chess.Board()
+        moves = list(board.legal_moves)[:strategy.TRAINING_MULTI_PV]
+        scores = [100 - rank for rank in range(strategy.TRAINING_MULTI_PV)]
         candidates = [
             {"rank": rank, "move": move, "cp": score, "info": {}}
             for rank, (move, score) in enumerate(zip(moves, scores))
         ]
 
         pool = strategy._build_preference_pool(
-            board, candidates, 100, rank_cap=4, max_drop_cp=45
+            board, candidates, 100, rank_cap=14, max_drop_cp=20
         )
 
-        self.assertEqual([item["rank"] for item in pool], [0, 1, 2, 3, 4])
+        self.assertEqual([item["rank"] for item in pool], list(range(15)))
 
     def test_same_piece_reversal_is_detected_as_a_style_repeat(self):
         board = chess.Board()
@@ -279,6 +292,20 @@ class LearnedPreferenceCandidateTests(unittest.TestCase):
             board, {"move": retreat, "rank": 0, "cp": 0}, 0
         )
         self.assertEqual(features["same_piece_repeat"], 1.0)
+
+    def test_deep_multipv_ranks_have_separate_style_features(self):
+        board = chess.Board()
+        move = next(iter(board.legal_moves))
+        six_to_ten = strategy._candidate_preference_features(
+            board, {"move": move, "rank": 7, "cp": 0}, 0
+        )
+        eleven_to_fifteen = strategy._candidate_preference_features(
+            board, {"move": move, "rank": 13, "cp": 0}, 0
+        )
+        self.assertEqual(six_to_ten["rank_six_ten"], 1.0)
+        self.assertEqual(six_to_ten["rank_eleven_fifteen"], 0.0)
+        self.assertEqual(eleven_to_fifteen["rank_six_ten"], 0.0)
+        self.assertEqual(eleven_to_fifteen["rank_eleven_fifteen"], 1.0)
 
     def test_one_rank_one_pick_forces_a_safe_alternative_when_available(self):
         candidates = [
