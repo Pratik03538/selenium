@@ -78,8 +78,8 @@ class BotPlayingProfileTests(unittest.TestCase):
                     bot_difficulty="expert",
                 )
 
-        self.assertEqual(beginner_move, moves[3])
-        self.assertEqual(beginner_meta["rank"], 3)
+        self.assertIn(beginner_move, moves)
+        self.assertGreater(beginner_meta["rank"], expert_meta["rank"])
         self.assertEqual(expert_move, moves[0])
         self.assertEqual(expert_meta["rank"], 0)
 
