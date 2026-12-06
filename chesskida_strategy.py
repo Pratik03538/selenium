@@ -6,6 +6,7 @@ It deliberately contains no screen capture, scrcpy, Selenium, or mouse code.
 """
 from __future__ import annotations
 
+import math
 import random
 import time
 
@@ -323,7 +324,7 @@ def _build_preference_pool(
     return pool
 
 
-def _select_with_preference_model(board, candidates, best_cp):
+def _select_with_preference_model(board, candidates, best_cp, best_candidate=None):
     """Sample a candidate using learned utility, with engine loss dominating."""
     pool = list(candidates)
     if not pool:
@@ -349,7 +350,7 @@ def _select_with_preference_model(board, candidates, best_cp):
     ]
     selected = random.choices(pool, weights=weights, k=1)[0]
 
-    best_candidate = next(
+    best_candidate = best_candidate or next(
         (candidate for candidate in pool if int(candidate["rank"]) == 0),
         max(pool, key=lambda item: int(item["cp"])),
     )
@@ -3695,7 +3696,7 @@ def choose_stockfish_move(
             rank1_streak_limited = False
 
         selected, preference_feedback, preference_score, preference_state = (
-            _select_with_preference_model(board, preference_pool, best_cp)
+            _select_with_preference_model(board, preference_pool, best_cp, best_candidate=best)
         )
 
         _record_rank_selection(selected["rank"])
@@ -3725,11 +3726,13 @@ def choose_stockfish_move(
                     f"TARGET="
                     f"{profile['target_accuracy']:.1f}% "
                     f"RANKCAP=#"
-                    f"{adaptive_max_rank + 1} "
+                    f"{effective_rank_cap + 1} "
                     f"BOT_ACC={human_profile['accuracy'] if human_profile['accuracy'] is not None else 'warmup'} "
                     f"MATCH={human_profile['match_score'] if human_profile['match_score'] is not None else 'warmup'} "
                     f"VAR={variation_scale:.2f} "
-                    f"RANK1_STREAK_LIMITED={'yes' if rank1_streak_limited else 'no'}"
+                    f"RANK1_STREAK_LIMITED={'yes' if rank1_streak_limited else 'no'} "
+                    f"ML_SCORE={preference_score:+.3f} "
+                    f"ML_SAMPLES={preference_state['samples']}"
                 ),
                 "rank1_streak_limited": rank1_streak_limited,
                 "preference_score": round(preference_score, 4),
@@ -3769,7 +3772,7 @@ def choose_stockfish_move(
         rank1_streak_limited = False
 
     selected, preference_feedback, preference_score, preference_state = (
-        _select_with_preference_model(board, selection_safe, best_cp)
+        _select_with_preference_model(board, selection_safe, best_cp, best_candidate=best)
     )
     _record_rank_selection(selected["rank"])
     return (
