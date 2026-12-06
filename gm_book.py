@@ -152,10 +152,12 @@ class GMBook:
 
     def choose(self, board: chess.Board) -> dict[str, Any] | None:
         if not self.loaded or self.reader is None:
+            self._rank_one_streak = 0
             return None
 
         key = self._position_key(board)
         if key is None:
+            self._rank_one_streak = 0
             return None
 
         candidates: list[dict[str, Any]] = []
@@ -176,9 +178,11 @@ class GMBook:
                     }
                 )
         except Exception:
+            self._rank_one_streak = 0
             return None
 
         if not candidates:
+            self._rank_one_streak = 0
             return None
 
         # Merge duplicate legal moves if the binary contains repeated records.

@@ -74,6 +74,81 @@ def now_utc() -> str:
     )
 
 
+def normalize_game_result(
+    result_text: object = None,
+    board=None,
+    bot_color: str | None = None,
+) -> str | None:
+    """Normalize page result labels and fall back to an authoritative terminal board."""
+    normalized = re.sub(
+        r"\s+", " ", str(result_text or "").strip().lower().replace("½", "1/2")
+    )
+    score_match = re.search(
+        r"(?<!\d)(1/2|0|1)\s*[-:]\s*(1/2|0|1)(?!\d)",
+        normalized,
+    )
+    if score_match:
+        left, right = score_match.groups()
+        if left == right == "1/2":
+            return "1/2-1/2"
+        if (left, right) == ("1", "0"):
+            return "1-0"
+        if (left, right) == ("0", "1"):
+            return "0-1"
+
+    if re.search(
+        r"\b(draw|drawn|stalemate|agreement|insufficient material|threefold|fivefold|repetition|75[- ]move|50[- ]move)\b",
+        normalized,
+    ):
+        return "1/2-1/2"
+
+    white_lost = re.search(
+        r"\bwhite\b.{0,60}\b(resign(?:ed|s|ation)?|lost|loses|flagged|timeout|timed out|checkmated|surrendered)\b",
+        normalized,
+    )
+    black_lost = re.search(
+        r"\bblack\b.{0,60}\b(resign(?:ed|s|ation)?|lost|loses|flagged|timeout|timed out|checkmated|surrendered)\b",
+        normalized,
+    )
+    white_won = re.search(
+        r"\bwhite\b.{0,60}\b(win|wins|won|victory|winner)\b|\bwinner\s*[:=-]?\s*white\b",
+        normalized,
+    )
+    black_won = re.search(
+        r"\bblack\b.{0,60}\b(win|wins|won|victory|winner)\b|\bwinner\s*[:=-]?\s*black\b",
+        normalized,
+    )
+    if white_won:
+        return "1-0"
+    if black_won:
+        return "0-1"
+    if white_lost:
+        return "0-1"
+    if black_lost:
+        return "1-0"
+
+    if bot_color in {"white", "black"}:
+        if re.search(r"\b(you|player)\b.{0,30}\b(win|wins|won|victory)\b", normalized):
+            return "1-0" if bot_color == "white" else "0-1"
+        if re.search(r"\b(you|player)\b.{0,30}\b(lose|loses|lost|defeat|defeated)\b", normalized):
+            return "0-1" if bot_color == "white" else "1-0"
+
+    if board is not None:
+        try:
+            if board.is_checkmate():
+                return "0-1" if board.turn == chess.WHITE else "1-0"
+            if (
+                board.is_stalemate()
+                or board.is_insufficient_material()
+                or board.is_seventyfive_moves()
+                or board.is_fivefold_repetition()
+            ):
+                return "1/2-1/2"
+        except (AttributeError, ValueError, TypeError):
+            pass
+    return None
+
+
 def normalize_chess_color(value: object) -> str | None:
     """Normalize explicit color tokens; never infer a player's color from board orientation."""
     if value is None or isinstance(value, bool):
@@ -1468,6 +1543,20 @@ function readText(selector) {
     ''
   ).replace(/\u00a0/g, ' ').trim();
 }
+function readResult(selector) {
+  if (!selector) return '';
+  for (const el of queryAllDeep(selector)) {
+    for (const attr of ['data-result', 'data-outcome', 'data-winner', 'data-score']) {
+      const value = String(el.getAttribute?.(attr) || '').trim();
+      if (value) return value;
+    }
+    const text = String(el.innerText || el.textContent || '').replace(/\u00a0/g, ' ').trim();
+    if (text) return text;
+    const label = String(el.getAttribute?.('aria-label') || el.getAttribute?.('title') || '').trim();
+    if (label) return label;
+  }
+  return '';
+}
 function clockValueFromNode(node) {
   if (!node) return '';
   const values = [
@@ -1844,7 +1933,7 @@ function snapshot() {
     legalMoves,
     whiteClock: readClockText(cfg.whiteClockSelector, 'white'),
     blackClock: readClockText(cfg.blackClockSelector, 'black'),
-    result: readText(cfg.resultSelector)
+    result: readResult(cfg.resultSelector)
   };
 }
 const state = {queue: [], lastSignature: null, observer: null, pollTimer: null, pollIntervalMs: 50, lastError: null, snapshot};
@@ -4245,10 +4334,10 @@ def choose_premove_candidate(
             f"{phase}-safe-eval={selected_eval / 100:+.2f}; "
             f"random-safe-pool={len(safe_candidates)}",
         )
-    except (chess.engine.EngineError, ValueError, RuntimeError, TypeError):
+    except (chess.engine.EngineError, ValueError, RuntimeError, TypeError) as exc:
         if analysis_deadline is not None and time.monotonic() >= float(analysis_deadline):
             return None, None, "premove-analysis-deadline-exceeded"
-        return None, None, "premove-analysis-failed"
+        return None, None, f"premove-analysis-failed:{type(exc).__name__}"
 
 
 def parse_args() -> argparse.Namespace:
@@ -4786,6 +4875,7 @@ def main() -> int:
                         event.get("playingAsColor"), event.get("playingAs")
                     )
                     player_name_color = normalize_chess_color(event.get("playerNameColor"))
+                    previous_bot_color = active_bot_color
                     active_bot_color = side_resolver.resolve(api_bot_color, player_name_color)
                     white_clock_seconds = parse_clock_seconds(event.get("whiteClock"))
                     black_clock_seconds = parse_clock_seconds(event.get("blackClock"))
@@ -4824,8 +4914,13 @@ def main() -> int:
                         white_clock_seconds,
                         black_clock_seconds,
                     )
-                    if clock_signature != last_clock_signature:
-                        last_clock_signature = clock_signature
+                    clock_log_key = (
+                        None if white_clock_seconds is None else int(white_clock_seconds),
+                        None if black_clock_seconds is None else int(black_clock_seconds),
+                        active_bot_color,
+                    )
+                    if clock_log_key != last_clock_signature:
+                        last_clock_signature = clock_log_key
                         if active_bot_color == "white":
                             own_clock_for_log = white_clock_seconds
                         elif active_bot_color == "black":
@@ -4851,6 +4946,21 @@ def main() -> int:
                     is_initial_start_snapshot = bool(
                         fen and not previous_fen and is_start_position(fen)
                     )
+                    result_game_number = game_number
+                    result_bot_color = (
+                        previous_bot_color if is_new_game_snapshot else active_bot_color
+                    )
+                    if is_new_game_snapshot or is_initial_start_snapshot:
+                        if strategy_module is not None:
+                            reset_rank_history = getattr(
+                                strategy_module, "reset_rank_selection_history", None
+                            )
+                            if callable(reset_rank_history):
+                                reset_rank_history()
+                        if book is not None:
+                            reset_book_game = getattr(book, "reset_game", None)
+                            if callable(reset_book_game):
+                                reset_book_game()
                     if is_new_game_snapshot or is_initial_start_snapshot:
                         last_seen_clock_by_side = {"white": None, "black": None}
                         clock_increment_samples = []
@@ -5089,17 +5199,38 @@ def main() -> int:
                             strategy_board = None
                             strategy_board_fen = ""
 
-                    game_result = event.get("result")
-                    opponent_rating = event.get("opponent_rating") or event.get("opponentRating")
+                    raw_game_result = event.get("result")
+                    result_board = None
+                    if chess is not None and fen:
+                        try:
+                            result_board = chess.Board(fen)
+                        except (ValueError, TypeError):
+                            result_board = None
+                    # Ignore a stale result label on later idle snapshots of the
+                    # next game's initial position, but keep it on the transition
+                    # snapshot where the previous game result may arrive.
+                    if is_start_position(fen) and not (
+                        is_new_game_snapshot or is_initial_start_snapshot
+                    ):
+                        raw_game_result = None
+                    game_result = normalize_game_result(
+                        raw_game_result, result_board, bot_color=result_bot_color
+                    )
+                    opponent_rating = (
+                        event.get("opponent_rating")
+                        or event.get("opponentRating")
+                        or load_optional_txt_setting("opponent_rating")
+                        or None
+                    )
                     if (
                         strategy_module is not None
-                        and active_bot_color in {"white", "black"}
+                        and result_bot_color in {"white", "black"}
                         and game_result is not None
                     ):
-                        result_key = f"{game_session_id}:{game_number}:{str(game_result).strip()}"
+                        result_key = f"{game_session_id}:{result_game_number}"
                         if result_key not in recorded_game_result_keys:
                             match_profile = strategy_module.record_bot_game_result(
-                                game_result, active_bot_color, result_key,
+                                game_result, result_bot_color, result_key,
                                 opponent_rating=opponent_rating,
                             )
                             if match_profile is not None:
@@ -5120,8 +5251,8 @@ def main() -> int:
                             settings_window.update_game_status(
                                 game_number,
                                 dashboard_board,
-                                bot_color=active_bot_color,
-                                game_result=event.get("result"),
+                                bot_color=result_bot_color,
+                                game_result=game_result,
                             )
 
                             # Refresh the advantage bar after an opponent position
@@ -5556,6 +5687,8 @@ def main() -> int:
                                         opponent_rating = (
                                             event.get("opponent_rating")
                                             or event.get("opponentRating")
+                                            or load_optional_txt_setting("opponent_rating")
+                                            or None
                                         )
                                         chosen_move, selected_info, selection_meta = strategy_module.choose_stockfish_move(
                                             engine_board,
@@ -5621,7 +5754,16 @@ def main() -> int:
                                             eval_white_cp=selected_eval_white_cp,
                                             status="Selected",
                                         )
-                                    print(f"[STRATEGY] selected={chosen_san} | rank={rank_text} | {reason}", flush=True)
+                                    rank_label = (
+                                        "book_rank"
+                                        if selection_source == "GM_BOOK"
+                                        else "engine_rank"
+                                    )
+                                    print(
+                                        f"[STRATEGY] selected={chosen_san} | "
+                                        f"{rank_label}={rank_text} | {reason}",
+                                        flush=True,
+                                    )
 
                                     if low_clock_mode:
                                         wait_for_manual_verification(driver, allowed_host, cfg)

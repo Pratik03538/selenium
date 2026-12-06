@@ -15,6 +15,7 @@ from seleniumbase_live_game_tracker import (
     PlayerSideResolver,
     MoveAttemptRetryGate,
     normalize_api_bot_color,
+    normalize_game_result,
     is_low_clock_mode,
     calculate_engine_search_limit,
     _DeadlineBoundEngine,
@@ -25,6 +26,31 @@ from seleniumbase_live_game_tracker import (
     reconstruct_history_from_dom_moves,
     uci_move_reaches_fen,
 )
+
+
+class GameResultNormalizationTests(unittest.TestCase):
+    def test_standard_result_tokens_are_normalized(self):
+        self.assertEqual(normalize_game_result("1-0"), "1-0")
+        self.assertEqual(normalize_game_result("0:1"), "0-1")
+        self.assertEqual(normalize_game_result("½-½"), "1/2-1/2")
+
+    def test_winner_and_resignation_text_are_normalized(self):
+        self.assertEqual(normalize_game_result("White won by checkmate"), "1-0")
+        self.assertEqual(normalize_game_result("Black resigned"), "1-0")
+        self.assertEqual(normalize_game_result("White resigned"), "0-1")
+        self.assertEqual(normalize_game_result("Draw by agreement"), "1/2-1/2")
+
+    def test_checkmate_is_derived_when_result_text_is_missing(self):
+        board = chess.Board()
+        for move in ("f3", "e5", "g4", "Qh4#"):
+            board.push_san(move)
+        self.assertTrue(board.is_checkmate())
+        self.assertEqual(normalize_game_result(None, board), "0-1")
+
+    def test_stalemate_is_derived_from_authoritative_board(self):
+        board = chess.Board("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1")
+        self.assertTrue(board.is_stalemate())
+        self.assertEqual(normalize_game_result("", board), "1/2-1/2")
 
 
 class PlayerSideResolverTests(unittest.TestCase):

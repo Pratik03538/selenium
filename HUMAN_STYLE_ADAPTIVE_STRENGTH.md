@@ -23,6 +23,22 @@ variation modestly; below 45% narrows it; otherwise match strength stays stable.
 The combined variation scale is clamped to 0.65–1.35. It does not prescribe wins,
 losses, or blunders.
 
+## Selection safeguards
+- The engine selector applies the two-consecutive-rank-one guard to its final
+  safe candidate pool. Forced mate, safe capture and promotion branches keep
+  priority over rank diversity.
+- Opening-book weight rank is separate from Stockfish MultiPV rank. After two
+  consecutive top-book choices, another legal book move is used when available;
+  a one-entry book is never blocked.
+- Engine and opening-book rank histories reset at a detected new game.
+
+## Results and ratings
+Visible result labels are normalized to PGN scores. Checkmate, stalemate and
+other board-verifiable terminal results are derived from the authoritative FEN
+when the page does not expose a result label. For a fixed private training
+opponent, set `opponent_rating=1800` (replace with that opponent's rating) in
+`tracker_settings.txt`; otherwise the opponent remains `unrated`.
+
 ## Persistence
 Rolling CPL, result labels, rating bands and local game keys are saved in
 chesskida_adaptive_profile.json. The file is in .gitignore.
