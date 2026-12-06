@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feature/human-style-adaptive-strength
+      - feature/rank-balanced-preference
   pull_request:
     branches:
       - main
