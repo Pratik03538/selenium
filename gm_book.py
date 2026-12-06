@@ -207,7 +207,7 @@ class GMBook:
         )
 
         # Book rank is weight-order rank, not Stockfish MultiPV rank.
-        # After two consecutive top-book picks, prefer another legal book move.
+        # After one consecutive top-book pick, prefer another legal book move.
         try:
             active_rank1_streak = (
                 self._rank_one_streak
@@ -217,10 +217,12 @@ class GMBook:
         except (TypeError, ValueError):
             active_rank1_streak = self._rank_one_streak
         choice_pool = candidates
-        if active_rank1_streak >= 2 and len(candidates) > 1:
+        if active_rank1_streak >= 1 and len(candidates) > 1:
             choice_pool = candidates[1:]
 
-        weights = [item["weight"] for item in choice_pool]
+        # Compress unusually dominant Polyglot weights so the first record
+        # does not monopolize opening choices when several records exist.
+        weights = [item["weight"] ** 0.70 for item in choice_pool]
         if sum(weights) > 0.0:
             selected = random.choices(
                 choice_pool,
