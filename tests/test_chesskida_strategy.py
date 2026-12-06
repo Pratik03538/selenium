@@ -91,23 +91,23 @@ class RankOneStreakTests(unittest.TestCase):
     def test_baseline_candidate_count_is_15(self):
         self.assertEqual(strategy.TRAINING_MULTI_PV, 15)
 
-    def test_rank_one_is_allowed_before_two_consecutive_picks(self):
+    def test_rank_one_is_allowed_before_any_consecutive_pick(self):
+        candidates = [
+            {"rank": 0, "cp": -500},
+            {"rank": 1, "cp": -520},
+            {"rank": 2, "cp": -540},
+        ]
+        pool, was_limited = strategy._limit_rank1_streak_pool(candidates, 0)
+        self.assertFalse(was_limited)
+        self.assertEqual([item["rank"] for item in pool], [0, 1, 2])
+
+    def test_rank_one_is_removed_after_one_consecutive_pick(self):
         candidates = [
             {"rank": 0, "cp": -500},
             {"rank": 1, "cp": -520},
             {"rank": 2, "cp": -540},
         ]
         pool, was_limited = strategy._limit_rank1_streak_pool(candidates, 1)
-        self.assertFalse(was_limited)
-        self.assertEqual([item["rank"] for item in pool], [0, 1, 2])
-
-    def test_rank_one_is_removed_after_two_consecutive_picks(self):
-        candidates = [
-            {"rank": 0, "cp": -500},
-            {"rank": 1, "cp": -520},
-            {"rank": 2, "cp": -540},
-        ]
-        pool, was_limited = strategy._limit_rank1_streak_pool(candidates, 2)
         self.assertTrue(was_limited)
         self.assertEqual([item["rank"] for item in pool], [1, 2])
 
@@ -137,10 +137,12 @@ class RankOneStreakTests(unittest.TestCase):
 class RankDiversityTests(unittest.TestCase):
     def setUp(self):
         strategy._recent_selected_ranks = []
+        strategy._rank_selection_history = []
         strategy._rank1_selection_streak = 0
 
     def tearDown(self):
         strategy._recent_selected_ranks = []
+        strategy._rank_selection_history = []
         strategy._rank1_selection_streak = 0
 
     def test_recent_ranks_are_excluded_when_other_safe_ranks_exist(self):
@@ -162,9 +164,28 @@ class RankDiversityTests(unittest.TestCase):
             strategy._record_rank_selection(rank)
 
         self.assertEqual(strategy._recent_selected_ranks, [3, 0, 4, 5])
+        self.assertEqual(strategy._rank_selection_history, [0, 2, 3, 0, 4, 5])
         self.assertEqual(strategy._rank1_selection_streak, 0)
         strategy._record_rank_selection(0)
         self.assertEqual(strategy._rank1_selection_streak, 1)
+
+    def test_usage_balance_rewards_underrepresented_second_and_fourth_ranks(self):
+        overused_best_history = [0] * 8
+        best_bonus = strategy._rank_usage_balance_bonus(
+            0, overused_best_history
+        )
+        second_bonus = strategy._rank_usage_balance_bonus(
+            1, overused_best_history
+        )
+        fourth_bonus = strategy._rank_usage_balance_bonus(
+            3, overused_best_history
+        )
+
+        self.assertLess(best_bonus, 0.0)
+        self.assertGreater(second_bonus, 0.0)
+        self.assertGreater(fourth_bonus, 0.0)
+        self.assertGreater(second_bonus, best_bonus)
+        self.assertGreater(fourth_bonus, best_bonus)
 
 
 class LosingPositionIntegrationTests(unittest.TestCase):
@@ -259,13 +280,13 @@ class LearnedPreferenceCandidateTests(unittest.TestCase):
         )
         self.assertEqual(features["same_piece_repeat"], 1.0)
 
-    def test_two_rank_one_picks_force_a_safe_alternative_when_available(self):
+    def test_one_rank_one_pick_forces_a_safe_alternative_when_available(self):
         candidates = [
             {"rank": 0, "cp": 100},
             {"rank": 1, "cp": 90},
             {"rank": 2, "cp": 85},
         ]
-        pool, limited = strategy._limit_rank1_streak_pool(candidates, 2)
+        pool, limited = strategy._limit_rank1_streak_pool(candidates, 1)
         self.assertTrue(limited)
         self.assertEqual([item["rank"] for item in pool], [1, 2])
 
@@ -289,7 +310,7 @@ class LearnedPreferenceCandidateTests(unittest.TestCase):
             for move, score in zip(moves, scores)
         ]
         strategy.reset_rank_selection_history()
-        strategy._rank1_selection_streak = 2
+        strategy._rank1_selection_streak = 1
 
         selected, _info, meta = strategy.choose_stockfish_move(
             board, infos, bot_color=board.turn
