@@ -117,9 +117,11 @@ class PremoveSafetyHardeningTests(unittest.TestCase):
 
     def test_opening_premove_is_skipped_when_only_one_safe_candidate_survives(self):
         initial_board = chess.Board()
+        for san in ("e4", "e5", "Nf3", "Nc6", "Bc4", "Nf6", "d3", "Bc5"):
+            initial_board.push_san(san)
         initial_fen = initial_board.fen()
-        predicted_reply = chess.Move.from_uci("e2e4")
-        only_continuation = chess.Move.from_uci("e7e5")
+        predicted_reply = chess.Move.from_uci("d3d4")
+        only_continuation = chess.Move.from_uci("e5d4")
         zero_score = chess.engine.PovScore(chess.engine.Cp(0), chess.WHITE)
 
         class SingleCandidateEngine:
