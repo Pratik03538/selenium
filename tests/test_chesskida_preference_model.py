@@ -12,7 +12,7 @@ class OnlinePreferenceModelTests(unittest.TestCase):
             model = OnlinePreferenceModel(path=Path(directory) / "preference.json")
             best = model.score({"engine_loss_pawns": 0.0})
             lower_quality = model.score({
-                "engine_loss_pawns": 0.25,
+                "engine_loss_pawns": 0.75,
                 "rank_two_three": 1.0,
             })
             self.assertGreater(best, lower_quality)
@@ -49,6 +49,37 @@ class OnlinePreferenceModelTests(unittest.TestCase):
                 5.0,
             )
             self.assertGreater(model.weights["rank_two_three"], before)
+
+
+    def test_rank_four_five_has_a_real_initial_style_prior(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model = OnlinePreferenceModel(path=Path(directory) / "preference.json")
+            self.assertGreaterEqual(model.weights["rank_two_three"], 0.72)
+            self.assertGreaterEqual(model.weights["rank_four_five"], 0.48)
+            self.assertAlmostEqual(model.weights["engine_loss_pawns"], -2.0)
+
+    def test_v1_model_state_migrates_without_losing_feedback_samples(self):
+        import json
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "preference.json"
+            path.write_text(json.dumps({
+                "version": 1,
+                "samples": 11,
+                "weights": {
+                    "engine_loss_pawns": -3.25,
+                    "rank_two_three": 0.36,
+                    "rank_four_five": 0.04,
+                    "rank_one_streak": -0.38,
+                },
+            }), encoding="utf-8")
+            model = OnlinePreferenceModel(path=path)
+
+            self.assertEqual(model.samples, 11)
+            self.assertEqual(model.weights["engine_loss_pawns"], -2.0)
+            self.assertGreaterEqual(model.weights["rank_two_three"], 0.72)
+            self.assertGreaterEqual(model.weights["rank_four_five"], 0.48)
+            self.assertLessEqual(model.weights["rank_one_streak"], -0.85)
 
     def test_learned_weights_persist_and_reload(self):
         with tempfile.TemporaryDirectory() as directory:
