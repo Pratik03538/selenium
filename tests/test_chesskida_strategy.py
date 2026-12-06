@@ -55,7 +55,7 @@ class BotPlayingProfileTests(unittest.TestCase):
             chess.Move.from_uci("f1c4"),
             chess.Move.from_uci("b1c3"),
         ]
-        scores = [-500, -540, -570, -650]
+        scores = [-500, -560, -580, -650]
         infos = [
             {
                 "pv": [move],
