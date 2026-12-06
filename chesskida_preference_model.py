@@ -23,6 +23,8 @@ _DEFAULT_WEIGHTS = {
     # Small learnable style preferences.
     "rank_two_three": 0.72,
     "rank_four_five": 0.48,
+    "rank_six_ten": 0.30,
+    "rank_eleven_fifteen": 0.12,
     "rank_recent_reuse": -0.34,
     "rank_one_streak": -0.85,
     "same_piece_repeat": -0.30,
@@ -35,6 +37,8 @@ _DEFAULT_WEIGHTS = {
 _TRAINABLE = (
     "rank_two_three",
     "rank_four_five",
+    "rank_six_ten",
+    "rank_eleven_fifteen",
     "rank_recent_reuse",
     "same_piece_repeat",
     "same_move_repeat",
@@ -46,6 +50,8 @@ _TRAINABLE = (
 _LIMITS = {
     "rank_two_three": (0.0, 1.15),
     "rank_four_five": (-0.05, 0.85),
+    "rank_six_ten": (-0.10, 0.65),
+    "rank_eleven_fifteen": (-0.15, 0.45),
     "rank_recent_reuse": (-1.20, -0.05),
     "same_piece_repeat": (-1.20, -0.05),
     "same_move_repeat": (-1.50, -0.20),
@@ -58,7 +64,7 @@ _LIMITS = {
 class OnlinePreferenceModel:
     """Small persistent pairwise ranker trained from observed move quality."""
 
-    VERSION = 2
+    VERSION = 3
 
     def __init__(self, path: str | os.PathLike | None = None):
         configured = os.environ.get("CHESSKIDA_PREFERENCE_MODEL_PATH")
@@ -77,7 +83,7 @@ class OnlinePreferenceModel:
         try:
             payload = json.loads(self.path.read_text(encoding="utf-8"))
             version = int(payload.get("version", 0))
-            if version not in (1, self.VERSION):
+            if version not in (1, 2, self.VERSION):
                 return
             incoming = payload.get("weights", {})
             if isinstance(incoming, dict):
@@ -86,15 +92,23 @@ class OnlinePreferenceModel:
                     if math.isfinite(value):
                         self.weights[key] = value
             self.samples = max(0, int(payload.get("samples", 0)))
-            if version == 1:
-                # Keep the user's accumulated feedback, but migrate the old
-                # top-rank-heavy prior to the balanced v2 starting point.
+            if version < self.VERSION:
+                # Preserve accumulated sample counts while adding a broader
+                # top-15 rank prior to older local models.
                 self.weights["engine_loss_pawns"] = _DEFAULT_WEIGHTS["engine_loss_pawns"]
                 self.weights["rank_two_three"] = max(
                     0.72, self.weights["rank_two_three"]
                 )
                 self.weights["rank_four_five"] = max(
                     0.48, self.weights["rank_four_five"]
+                )
+                self.weights["rank_six_ten"] = max(
+                    _DEFAULT_WEIGHTS["rank_six_ten"],
+                    self.weights["rank_six_ten"],
+                )
+                self.weights["rank_eleven_fifteen"] = max(
+                    _DEFAULT_WEIGHTS["rank_eleven_fifteen"],
+                    self.weights["rank_eleven_fifteen"],
                 )
                 self.weights["rank_one_streak"] = min(
                     -0.85, self.weights["rank_one_streak"]
