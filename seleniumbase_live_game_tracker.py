@@ -4230,13 +4230,17 @@ def choose_premove_candidate(
             return None, middle_reply, "premove-analysis-deadline-exceeded"
         return middle_move, middle_reply, middle_reason
 
-    search_time = max(0.010, min(float(args.engine_time), 0.050))
+    stage = "opening-search-limit"
     try:
+        search_time = max(0.010, min(float(args.engine_time), 0.050))
+
         # Preserve the previous opening/endgame policy, with its existing
         # loss/evaluation-drop checks.
+        stage = "opponent-reply-search"
         opponent_lines = engine.analyse(
             board, chess.engine.Limit(depth=8, time=search_time), multipv=3
         )
+        stage = "opponent-line-validation"
         if not isinstance(opponent_lines, list):
             opponent_lines = [opponent_lines]
         opponent_lines = [
@@ -4263,17 +4267,20 @@ def choose_premove_candidate(
         if current_eval < phase_min_eval:
             return None, None, f"{phase}-position-too-losing-for-premove"
 
+        stage = "predicted-reply-validation"
         predicted_reply = opponent_lines[0]["pv"][0]
         hypothetical = board.copy(stack=True)
         hypothetical.push(predicted_reply)
         if hypothetical.turn != bot_turn:
             return None, predicted_reply, "hypothetical-turn-mismatch"
 
+        stage = "follow-up-search"
         own_lines = engine.analyse(
             hypothetical,
             chess.engine.Limit(depth=10, time=search_time),
-            multipv=min(12, max(1, len(hypothetical.legal_moves))),
+            multipv=min(12, max(1, hypothetical.legal_moves.count())),
         )
+        stage = "follow-up-line-validation"
         if not isinstance(own_lines, list):
             own_lines = [own_lines]
         own_lines = [
@@ -4284,6 +4291,7 @@ def choose_premove_candidate(
         if not own_lines:
             return None, predicted_reply, "premove-candidate-not-found"
 
+        stage = "follow-up-score-check"
         best_after_reply_eval = _premove_score_for_bot(own_lines[0], bot_color)
         if best_after_reply_eval is None:
             return None, predicted_reply, "reply-evaluation-unavailable"
@@ -4294,6 +4302,7 @@ def choose_premove_candidate(
         # consume/change the normal turn's existing randomized book choice.
         # Try candidate lines in Stockfish order so a poor first premove does
         # not prevent a later safe opening continuation from being queued.
+        stage = "candidate-safety-check"
         cursor_input = getattr(args, "move_input", "api") == "cursor"
         safe_candidates = []
         # Check a manageable top subset with a slightly longer, more stable search.
@@ -4312,11 +4321,13 @@ def choose_premove_candidate(
 
             after_selected = hypothetical.copy(stack=True)
             after_selected.push(selected)
+            stage = "candidate-verification-search"
             final_info = engine.analyse(
                 after_selected,
                 chess.engine.Limit(depth=8, time=search_time),
                 multipv=1,
             )
+            stage = "candidate-verification-score"
             if isinstance(final_info, list):
                 final_info = final_info[0] if final_info else None
             selected_eval = _premove_score_for_bot(final_info, bot_color)
@@ -4336,6 +4347,7 @@ def choose_premove_candidate(
 
         # Each item passed legality, hanging-piece, and evaluation guards.
         # Weighted random choice avoids always queuing the first MultiPV line.
+        stage = "weighted-safe-choice"
         best_safe_eval = max(score for _move, score in safe_candidates)
         candidate_weights = [
             max(0.20, 1.0 - (best_safe_eval - score) / 200.0)
@@ -4352,7 +4364,11 @@ def choose_premove_candidate(
     except (chess.engine.EngineError, ValueError, RuntimeError, TypeError) as exc:
         if analysis_deadline is not None and time.monotonic() >= float(analysis_deadline):
             return None, None, "premove-analysis-deadline-exceeded"
-        return None, None, f"premove-analysis-failed:{type(exc).__name__}"
+        detail = " ".join(str(exc).split())[:160] or "no-message"
+        return (
+            None, None,
+            f"premove-analysis-failed:{stage}:{type(exc).__name__}:{detail}",
+        )
 
 
 def parse_args() -> argparse.Namespace:

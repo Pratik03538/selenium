@@ -1,6 +1,7 @@
 """Regression tests for the live tracker safety and history helpers."""
 import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import chess
@@ -21,6 +22,7 @@ from seleniumbase_live_game_tracker import (
     _DeadlineBoundEngine,
     _PremoveDeadlineExceeded,
     choose_mate_phase_premove,
+    choose_premove_candidate,
     infer_move_between_fens,
     premove_phase_allowed,
     reconstruct_history_from_dom_moves,
@@ -57,6 +59,31 @@ class GameResultNormalizationTests(unittest.TestCase):
         board = chess.Board("7k/5Q2/6K1/8/8/8/8/8 b - - 0 1")
         self.assertTrue(board.is_stalemate())
         self.assertEqual(normalize_game_result("", board), "1/2-1/2")
+
+
+class PremoveDiagnosticTests(unittest.TestCase):
+    class TypeErrorEngine:
+        def analyse(self, board, limit, **kwargs):
+            raise TypeError("unexpected test-only analysis keyword")
+
+    def test_premove_diagnostic_names_the_failing_stage_and_exception_message(self):
+        board = chess.Board()
+        args = SimpleNamespace(
+            engine_time=0.75,
+            opening_premove_fullmove_max=10,
+            move_input="api",
+        )
+        move, reply, reason = choose_premove_candidate(
+            self.TypeErrorEngine(),
+            board,
+            strategy_module=object(),
+            bot_color="black",
+            args=args,
+        )
+        self.assertIsNone(move)
+        self.assertIsNone(reply)
+        self.assertIn("premove-analysis-failed:opponent-reply-search:TypeError:", reason)
+        self.assertIn("unexpected test-only analysis keyword", reason)
 
 
 class PlayerSideResolverTests(unittest.TestCase):
