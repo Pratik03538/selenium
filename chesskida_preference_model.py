@@ -85,7 +85,7 @@ class OnlinePreferenceModel:
                     if math.isfinite(value):
                         self.weights[key] = value
             self.samples = max(0, int(payload.get("samples", 0)))
-        except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        except (OSError, ValueError, TypeError, AttributeError, json.JSONDecodeError):
             return
 
     def score(self, features: dict[str, float]) -> float:
@@ -141,8 +141,8 @@ class OnlinePreferenceModel:
                 low, high = _LIMITS[key]
                 self.weights[key] = max(low, min(high, updated))
             self.samples += 1
-            if self.samples % 3 == 0:
-                self._save_locked()
+            # Persist each completed feedback sample so a short session still learns.
+            self._save_locked()
             return self._status_locked()
 
     def _save_locked(self) -> None:
