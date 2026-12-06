@@ -13,12 +13,26 @@ import chess
 import chess.engine
 
 from human_style_profile import AdaptiveHumanStyleController
+from chesskida_preference_model import OnlinePreferenceModel
 
 _HUMAN_STYLE_CONTROLLER = AdaptiveHumanStyleController()
+_PREFERENCE_MODEL = OnlinePreferenceModel()
 
 
-def record_bot_move_quality(centipawn_loss, opponent_rating=None):
-    return _HUMAN_STYLE_CONTROLLER.record_move(centipawn_loss, opponent_rating)
+def record_bot_move_quality(
+    centipawn_loss, opponent_rating=None, selection_feedback=None
+):
+    profile = _HUMAN_STYLE_CONTROLLER.record_move(centipawn_loss, opponent_rating)
+    if isinstance(selection_feedback, dict):
+        preference_state = _PREFERENCE_MODEL.observe(
+            selection_feedback.get("chosen_features"),
+            selection_feedback.get("best_features"),
+            centipawn_loss,
+        )
+    else:
+        preference_state = _PREFERENCE_MODEL.status()
+    profile["preference_model"] = preference_state
+    return profile
 
 
 def record_bot_game_result(result, bot_color, game_key, opponent_rating=None):
@@ -205,6 +219,151 @@ def _diversify_rank_pool(candidates, recent_ranks=None, window=RANK_DIVERSITY_WI
         return alternatives, [last_rank]
     return pool, []
 
+
+
+def _candidate_preference_features(board, candidate, best_cp):
+    """Extract bounded position and recent-history features for the ML ranker."""
+    move = candidate["move"]
+    rank = int(candidate["rank"])
+    piece = board.piece_at(move.from_square)
+    recent_ranks = list(_recent_selected_ranks[-RANK_DIVERSITY_WINDOW:])
+    recent_rank_reuse = (
+        recent_ranks.count(rank) / float(max(1, len(recent_ranks)))
+    )
+    engine_loss_pawns = max(
+        0.0, min(4.0, (int(best_cp) - int(candidate["cp"])) / 100.0)
+    )
+
+    own_recent_moves = []
+    for index in range(len(board.move_stack) - 2, -1, -2):
+        own_recent_moves.append(board.move_stack[index])
+        if len(own_recent_moves) >= 4:
+            break
+
+    same_piece_repeat = 0.0
+    if own_recent_moves and piece is not None:
+        previous_own_move = own_recent_moves[0]
+        previous_piece_square = previous_own_move.to_square
+        previous_piece = board.piece_at(previous_piece_square)
+        if (
+            move.from_square == previous_piece_square
+            and previous_piece is not None
+            and previous_piece.color == board.turn
+            and previous_piece.piece_type == piece.piece_type
+        ):
+            same_piece_repeat = 1.0
+
+    same_move_repeat = 1.0 if move in own_recent_moves else 0.0
+
+    minor_development = 0.0
+    if piece is not None and piece.piece_type in (chess.KNIGHT, chess.BISHOP):
+        home_rank = 0 if board.turn == chess.WHITE else 7
+        if (
+            board.fullmove_number <= 12
+            and chess.square_rank(move.from_square) == home_rank
+            and chess.square_rank(move.to_square) != home_rank
+        ):
+            minor_development = 1.0
+
+    target_file = chess.square_file(move.to_square)
+    target_rank = chess.square_rank(move.to_square)
+    center_move = max(
+        0.0,
+        min(1.0, 1.0 - (
+            abs(target_file - 3.5) + abs(target_rank - 3.5)
+        ) / 7.0),
+    )
+
+    try:
+        capture = 1.0 if board.is_capture(move) else 0.0
+        gives_check = 1.0 if board.gives_check(move) else 0.0
+        castling = 1.0 if board.is_castling(move) else 0.0
+    except Exception:
+        capture = gives_check = castling = 0.0
+
+    return {
+        "engine_loss_pawns": engine_loss_pawns,
+        "rank_two_three": 1.0 if rank in (1, 2) else 0.0,
+        "rank_four_five": 1.0 if rank in (3, 4) else 0.0,
+        "rank_recent_reuse": recent_rank_reuse,
+        "rank_one_streak": (
+            min(1.0, _rank1_selection_streak / 2.0) if rank == 0 else 0.0
+        ),
+        "same_piece_repeat": same_piece_repeat,
+        "same_move_repeat": same_move_repeat,
+        "minor_development": minor_development,
+        "castling": castling,
+        "center_move": center_move,
+        "capture": capture,
+        "check": gives_check,
+        "promotion": 1.0 if move.promotion is not None else 0.0,
+    }
+
+
+def _build_preference_pool(
+    board, candidates, best_cp, *, rank_cap=4, max_drop_cp=55,
+    winning_guard=False,
+):
+    """Build a small high-quality candidate pool before learned re-ranking."""
+    floor_cp = int(best_cp) - max(1, int(max_drop_cp))
+    pool = []
+    for candidate in candidates:
+        if int(candidate["rank"]) > int(rank_cap):
+            continue
+        if int(candidate["cp"]) < floor_cp:
+            continue
+        if best_cp > 0 and int(candidate["cp"]) <= 0:
+            continue
+        move = candidate["move"]
+        if winning_guard and candidate_hangs_own_piece(board, move):
+            continue
+        if candidate_exposes_free_major_piece(board, move):
+            continue
+        pool.append(candidate)
+    return pool
+
+
+def _select_with_preference_model(board, candidates, best_cp):
+    """Sample a candidate using learned utility, with engine loss dominating."""
+    pool = list(candidates)
+    if not pool:
+        raise ValueError("preference model received an empty candidate pool")
+
+    feature_by_rank = {
+        int(candidate["rank"]): _candidate_preference_features(
+            board, candidate, best_cp
+        )
+        for candidate in pool
+    }
+    scores = [
+        _PREFERENCE_MODEL.score(feature_by_rank[int(candidate["rank"])])
+        for candidate in pool
+    ]
+    top_score = max(scores)
+    temperature = 0.34
+    weights = [
+        max(0.001, min(1000.0, math.exp(
+            max(-20.0, min(0.0, (score - top_score) / temperature))
+        )))
+        for score in scores
+    ]
+    selected = random.choices(pool, weights=weights, k=1)[0]
+
+    best_candidate = next(
+        (candidate for candidate in pool if int(candidate["rank"]) == 0),
+        max(pool, key=lambda item: int(item["cp"])),
+    )
+    return (
+        selected,
+        {
+            "chosen_features": feature_by_rank[int(selected["rank"])],
+            "best_features": _candidate_preference_features(
+                board, best_candidate, best_cp
+            ),
+        },
+        _PREFERENCE_MODEL.score(feature_by_rank[int(selected["rank"])]),
+        _PREFERENCE_MODEL.status(),
+    )
 
 def _record_rank_selection(rank):
     global _rank1_selection_streak, _recent_selected_ranks
@@ -1480,7 +1639,9 @@ def adaptive_accuracy_profile(
     opponent_accuracy,
     sample_count
 ):
-    max_rank = TRAINING_MULTI_PV - 1
+    # Keep the ordinary preference model on the engine's top six candidates;
+    # ranks deeper than #5 are not a normal human-style choice.
+    max_rank = min(TRAINING_MULTI_PV - 1, 4)
 
     if (
         opponent_accuracy is None
@@ -3503,135 +3664,39 @@ def choose_stockfish_move(
         # Build a slightly wider lower-rank-only pool using the same engine
         # candidates and the same rank cap. The extra band is small and is
         # used only to create human-like choice diversity.
-        diversity_floor_cp = max(
-            5,
-            int(
-                best_cp
-                * (
-                    1.0
-                    - min(
-                        0.28,
-                        max_drop
-                        + (HUMAN_SELECTION_DIVERSITY_EXTRA_DROP * variation_scale)
-                    )
-                )
-            )
+        # Rebuild a compact, quality-bounded pool from all analysed lines. This
+        # can recover a safe #2/#3 when the older diversity branch had filtered it
+        # out, but it never wanders to distant MultiPV ranks.
+        preference_drop_cp = 35 if winning_guard else 50
+        preference_pool = _build_preference_pool(
+            board,
+            candidates,
+            best_cp,
+            rank_cap=effective_rank_cap,
+            max_drop_cp=preference_drop_cp,
+            winning_guard=winning_guard,
         )
+        if not preference_pool:
+            preference_pool = [
+                candidate for candidate in selection_pool
+                if int(candidate["rank"]) <= effective_rank_cap
+            ]
+        if not preference_pool:
+            preference_pool = [best]
 
-        diversity_lower_pool = [
-            candidate
-            for candidate in candidates
-            if (
-                candidate["rank"] >= 2
-                and candidate["rank"] <= effective_rank_cap
-                and candidate["cp"] >= diversity_floor_cp
-                and candidate["cp"] > 0
-                and (
-                    not winning_guard
-                    or not candidate_hangs_own_piece(
-                        board,
-                        candidate["move"]
-                    )
-                )
-            )
-        ]
-
-        if (
-            diversity_lower_pool
-            and (
-                len(pool) <= 1
-                or not lower_rank_pool
-            )
-        ):
-            selection_pool = diversity_lower_pool
-        else:
-            selection_pool = (
-                lower_rank_pool
-                if (
-                    lower_rank_pool
-                    and random.random() > top12_preference_chance
-                )
-                else pool
-            )
-
-        # Baseline weighting/rank diversity remains unchanged unless a candidate
-        # clearly gives away an unrelated major/minor piece and another safe
-        # candidate already exists in the same pool.
-        non_giveaway_pool = [
-            candidate for candidate in selection_pool
-            if not candidate_exposes_free_major_piece(board, candidate["move"])
-        ]
-        if non_giveaway_pool:
-            selection_pool = non_giveaway_pool
-
-        # Apply rank-one streak rule to the final safe pool. Forced tactics
-        # return earlier and retain priority over this diversity preference.
-        selection_pool, rank1_streak_limited = _limit_rank1_streak_pool(
-            selection_pool, _rank1_selection_streak
+        preference_pool, _avoided_ranks = _diversify_rank_pool(
+            preference_pool, _recent_selected_ranks
         )
-        selection_pool, _avoided_ranks = _diversify_rank_pool(
-            selection_pool, _recent_selected_ranks
+        preference_pool, rank1_streak_limited = _limit_rank1_streak_pool(
+            preference_pool, _rank1_selection_streak
         )
+        if not preference_pool:
+            preference_pool = [best]
+            rank1_streak_limited = False
 
-        weighted = []
-
-        for candidate in selection_pool:
-            distance = abs(
-                candidate["cp"]
-                - desired_cp
-            )
-
-            weight = (
-                1.0
-                / (
-                    1.0
-                    + distance / (
-                        HUMAN_SELECTION_DISTANCE_CP
-                        * (
-                            1.35
-                            if advantage_mode
-                            else 1.0
-                        )
-                    )
-                )
-            )
-
-            weight *= (
-                rank_factors.get(
-                    candidate["rank"],
-                    0.45
-                )
-            )
-            weighted.append(
-                (
-                    candidate,
-                    max(
-                        0.01,
-                        weight
-                    )
-                )
-            )
-
-        total = sum(
-            weight
-            for _, weight
-            in weighted
+        selected, preference_feedback, preference_score, preference_state = (
+            _select_with_preference_model(board, preference_pool, best_cp)
         )
-
-        pick = random.uniform(
-            0,
-            total
-        )
-
-        running = 0.0
-        selected = weighted[0][0]
-
-        for candidate, weight in weighted:
-            running += weight
-
-            if pick <= running:
-                selected = candidate
-                break
 
         _record_rank_selection(selected["rank"])
         return (
@@ -3667,6 +3732,9 @@ def choose_stockfish_move(
                     f"RANK1_STREAK_LIMITED={'yes' if rank1_streak_limited else 'no'}"
                 ),
                 "rank1_streak_limited": rank1_streak_limited,
+                "preference_score": round(preference_score, 4),
+                "preference_model": preference_state,
+                "preference_feedback": preference_feedback,
             }
         )
 
@@ -3676,95 +3744,33 @@ def choose_stockfish_move(
     safe, near_equal_floor, near_equal_drop_cap = _near_equal_selection_pool(
         candidates,
         best_cp,
-        adaptive_max_rank,
+        min(adaptive_max_rank, 4),
         variation_scale=variation_scale,
+        max_drop_cp=55,
     )
 
     if not safe:
         safe = [best]
 
-    rank_weights = {
-        0: 0.85,
-        1: 0.90,
-        2: 0.98,
-        3: 1.04,
-        4: 1.08,
-        5: 1.10,
-        6: 1.08,
-        7: 1.06,
-        8: 1.04,
-        9: 1.02,
-        10: 1.00,
-        11: 0.98,
-        12: 0.96,
-        13: 0.94,
-        14: 0.92,
-    }
-
-    safe, _avoided_ranks = _diversify_rank_pool(
-        safe, _recent_selected_ranks
-    )
-    lower_rank_safe = [
-        candidate
-        for candidate in safe
-        if candidate["rank"] >= 2
+    selection_safe = [
+        candidate for candidate in safe
+        if int(candidate["rank"]) <= min(adaptive_max_rank, 4)
     ]
-
-    # Prefer rank #3 and below almost every time when the bounded safe pool
-    # contains such alternatives. Keep a small fallback chance for the top two.
-    non_advantage_top12_chance = min(
-        0.45,
-        max(0.01, 1.0 - ((1.0 - NON_ADVANTAGE_TOP12_MAX_CHANCE) * variation_scale)),
-    )
-    selection_safe = (
-        lower_rank_safe
-        if (
-            lower_rank_safe
-            and random.random() > non_advantage_top12_chance
-        )
-        else safe
-    )
+    if not selection_safe:
+        selection_safe = [best]
     selection_safe, _avoided_ranks = _diversify_rank_pool(
         selection_safe, _recent_selected_ranks
     )
     selection_safe, rank1_streak_limited = _limit_rank1_streak_pool(
         selection_safe, _rank1_selection_streak
     )
+    if not selection_safe:
+        selection_safe = [best]
+        rank1_streak_limited = False
 
-    weighted = []
-
-    for candidate in selection_safe:
-        weighted.append(
-            (
-                candidate,
-                rank_weights.get(
-                    candidate["rank"],
-                    0.3
-                )
-            )
-        )
-
-    total = sum(
-        weight
-        for _, weight
-        in weighted
+    selected, preference_feedback, preference_score, preference_state = (
+        _select_with_preference_model(board, selection_safe, best_cp)
     )
-
-    pick = random.uniform(
-        0,
-        total
-    )
-
-    running = 0.0
-    selected = weighted[0][0]
-
-    for candidate, weight in weighted:
-        running += weight
-
-        if pick <= running:
-            selected = candidate
-            break
-
     _record_rank_selection(selected["rank"])
     return (
         selected["move"],
@@ -3774,8 +3780,11 @@ def choose_stockfish_move(
             "current_cp": best_cp,
             "selected_cp": selected["cp"],
             "rank1_streak_limited": rank1_streak_limited,
+            "preference_score": round(preference_score, 4),
+            "preference_model": preference_state,
+            "preference_feedback": preference_feedback,
             "reason": (
-                f"near-equal shuffle | "
+                f"ML balanced preference | "
                 f"BEST="
                 f"{best_cp/100:+.2f} "
                 f"SELECTED="
