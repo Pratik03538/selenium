@@ -209,6 +209,13 @@ def _record_rank_selection(rank):
     del _recent_selected_ranks[:-RANK_DIVERSITY_WINDOW]
 
 
+def reset_rank_selection_history():
+    """Reset rank-diversity state at a confirmed new-game boundary."""
+    global _rank1_selection_streak, _recent_selected_ranks
+    _rank1_selection_streak = 0
+    _recent_selected_ranks = []
+
+
 def score_to_cp(score):
     if score.is_mate():
         mate = score.mate()
@@ -3564,6 +3571,11 @@ def choose_stockfish_move(
         if non_giveaway_pool:
             selection_pool = non_giveaway_pool
 
+        # Apply rank-one streak rule to the final safe pool. Forced tactics
+        # return earlier and retain priority over this diversity preference.
+        selection_pool, rank1_streak_limited = _limit_rank1_streak_pool(
+            selection_pool, _rank1_selection_streak
+        )
         selection_pool, _avoided_ranks = _diversify_rank_pool(
             selection_pool, _recent_selected_ranks
         )
@@ -3659,8 +3671,10 @@ def choose_stockfish_move(
                     f"{adaptive_max_rank + 1} "
                     f"BOT_ACC={human_profile['accuracy'] if human_profile['accuracy'] is not None else 'warmup'} "
                     f"MATCH={human_profile['match_score'] if human_profile['match_score'] is not None else 'warmup'} "
-                    f"VAR={variation_scale:.2f}"
-                )
+                    f"VAR={variation_scale:.2f} "
+                    f"RANK1_STREAK_LIMITED={'yes' if rank1_streak_limited else 'no'}"
+                ),
+                "rank1_streak_limited": rank1_streak_limited,
             }
         )
 
@@ -3718,6 +3732,9 @@ def choose_stockfish_move(
     selection_safe, _avoided_ranks = _diversify_rank_pool(
         selection_safe, _recent_selected_ranks
     )
+    selection_safe, rank1_streak_limited = _limit_rank1_streak_pool(
+        selection_safe, _rank1_selection_streak
+    )
 
     weighted = []
 
@@ -3761,6 +3778,7 @@ def choose_stockfish_move(
             "rank": selected["rank"],
             "current_cp": best_cp,
             "selected_cp": selected["cp"],
+            "rank1_streak_limited": rank1_streak_limited,
             "reason": (
                 f"near-equal shuffle | "
                 f"BEST="

@@ -132,6 +132,36 @@ class RankDiversityTests(unittest.TestCase):
 
 
 class LosingPositionIntegrationTests(unittest.TestCase):
+    def test_selector_applies_rank_one_streak_guard_when_safe_alternatives_exist(self):
+        board = chess.Board()
+        board.push_san("e4")
+        board.push_san("e5")
+        moves = [
+            chess.Move.from_uci("g1f3"),
+            chess.Move.from_uci("d2d4"),
+            chess.Move.from_uci("f1c4"),
+            chess.Move.from_uci("b1c3"),
+        ]
+        scores_cp = [-500, -520, -540, -565]
+        infos = [
+            {
+                "pv": [move],
+                "score": chess.engine.PovScore(chess.engine.Cp(cp), board.turn),
+            }
+            for move, cp in zip(moves, scores_cp)
+        ]
+        strategy.reset_rank_selection_history()
+        strategy._rank1_selection_streak = 2
+
+        with patch.object(strategy.random, "random", return_value=0.0):
+            selected, _info, meta = strategy.choose_stockfish_move(
+                board, infos, bot_color=board.turn
+            )
+
+        self.assertIn(selected, moves)
+        self.assertNotEqual(meta["rank"], 0)
+        self.assertTrue(meta["rank1_streak_limited"])
+
     def test_selector_uses_baseline_near_equal_shuffle_within_eval_band(self):
         board = chess.Board()
         board.push_san("e4")

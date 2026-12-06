@@ -37,6 +37,11 @@ class GMBook:
         self.loaded = False
         self.format = "unloaded"
         self.entries = 0
+        self._rank_one_streak = 0
+
+    def reset_game(self) -> None:
+        """Reset opening-book rank history at a confirmed new game."""
+        self._rank_one_streak = 0
 
     def _candidate_paths(self) -> list[Path]:
         paths = [self.requested_path]
@@ -193,16 +198,21 @@ class GMBook:
             key=lambda item: (-item["weight"], item["move"].uci())
         )
 
-        weights = [item["weight"] for item in candidates]
+        # Book rank is weight-order rank, not Stockfish MultiPV rank.
+        # After two consecutive top-book picks, prefer another legal book move.
+        choice_pool = candidates
+        if self._rank_one_streak >= 2 and len(candidates) > 1:
+            choice_pool = candidates[1:]
 
+        weights = [item["weight"] for item in choice_pool]
         if sum(weights) > 0.0:
             selected = random.choices(
-                candidates,
+                choice_pool,
                 weights=weights,
                 k=1,
             )[0]
         else:
-            selected = random.choice(candidates)
+            selected = random.choice(choice_pool)
 
         selected_rank = (
             next(
@@ -211,6 +221,9 @@ class GMBook:
             )
             + 1
         )
+        self._rank_one_streak = (
+            self._rank_one_streak + 1 if selected_rank == 1 else 0
+        )
 
         return {
             "move": selected["move"],
@@ -218,6 +231,8 @@ class GMBook:
             "san": board.san(selected["move"]),
             "weight": selected["weight"],
             "rank": selected_rank,
+            "rank_type": "book_weight",
             "entries": len(candidates),
+            "selection_pool_size": len(choice_pool),
             "candidates": candidates,
         }
