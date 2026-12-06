@@ -283,6 +283,32 @@ class LearnedPreferenceCandidateTests(unittest.TestCase):
 
         self.assertEqual([item["rank"] for item in pool], list(range(15)))
 
+    def test_selector_can_choose_rank_fifteen_when_all_fifteen_lines_are_safe(self):
+        board = chess.Board()
+        moves = list(board.legal_moves)[:strategy.TRAINING_MULTI_PV]
+        scores = [350 - rank for rank in range(strategy.TRAINING_MULTI_PV)]
+        infos = [
+            {
+                "pv": [move],
+                "score": chess.engine.PovScore(chess.engine.Cp(score), board.turn),
+            }
+            for move, score in zip(moves, scores)
+        ]
+        strategy.reset_rank_selection_history()
+
+        with patch.object(
+            strategy.random, "choices",
+            side_effect=lambda population, weights, k: [population[-1]],
+        ):
+            selected, _info, meta = strategy.choose_stockfish_move(
+                board, infos, bot_color=board.turn
+            )
+
+        self.assertIn(selected, moves)
+        self.assertEqual(meta["rank"], 14)
+        self.assertEqual(meta["rank1_streak_limited"], False)
+
+
     def test_same_piece_reversal_is_detected_as_a_style_repeat(self):
         board = chess.Board()
         for san in ("Nf3", "d6"):
